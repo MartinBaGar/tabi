@@ -1,0 +1,300 @@
+#+TITLE: tabi — Clean, Opinionated UI for Emacs =tab-bar-mode=
+#+AUTHOR: mabagar
+#+OPTIONS: toc:2 num:nil
+
+=tabi= is a lightweight visual layer for Emacs's built-in =tab-bar-mode=. It
+focuses strictly on presentation—icons, remote TRAMP host badges, active-tab
+underlines, and jitter-free unsaved-buffer indicators—leaving tab management,
+keybindings, and workspace isolation to Emacs and your preferred workflow
+packages.
+
+* Features & Capabilities
+
+** Standalone Capabilities (Built-in =tab-bar-mode=)
+Out of the box, =tabi-mode= works with pure vanilla Emacs (29.1+) and
+requires no external packages:
+
+- *Icon System (=tabi-icon-function= & =tabi-icons=):* Display local/remote
+  icons, per-host regexp rules, or buffer file/mode icons. Automatically
+  falls back to Unicode glyphs (=⌂= and =⇄=) when =nerd-icons= is not
+  installed.
+- *Inactive Icon Dimming (=tabi-icon-dim=):* Smoothly blends inactive tab
+  icon colours toward the tab background so the active tab stands out without
+  manual dark/light theme duplication.
+- *TRAMP Host Badges:* Parses =remote:HOST:LABEL= tab names into a compact
+  host badge plus a clean label, and advises =tab-bar-rename-tab= so manual
+  renames preserve the host prefix.
+- *Jitter-Free Dirty Indicator (=tabi-dirty-string=):* Reserves the exact
+  pixel width of the unsaved indicator on clean tabs so tabs never shift
+  horizontally as you edit and save files.
+- *Hidden-Dirty Label Styling (=tabi-dirty-label=):* Italicizes the tab label
+  when a tab contains unsaved file buffers that are not currently visible in a
+  window.
+- *Rich Hover Tooltips:* Displays the full tab name and a list of modified
+  buffers on mouse hover.
+- *Theme-Synced Underline (=tabi-underline-color=):* Draws a continuous
+  underline across all segments (icon, badge, label, padding, and dirty slot)
+  of the active tab and recalculates colours automatically on =load-theme=.
+- *Clean Toggle (=tabi-mode=):* Enabling =tabi-mode= saves your previous
+  =tab-bar= formatting variables and hooks; disabling =(tabi-mode -1)=
+  restores them cleanly.
+
+** Capabilities with Companion Packages
+=tabi= deliberately avoids hardcoding workspace managers, instead exposing
+clean hooks so optional packages unlock extra behaviour:
+
+| Package | What It Adds to =tabi= |
+|---------+------------------------|
+| =nerd-icons= | Crisp Nerd Font glyphs for local/remote rules, buffer major-mode/file icons (=tabi-icon-from-buffer=), and custom dirty icons. |
+| =tabspaces= | Background dirty-buffer detection across *all* buffers belonging to an inactive or split workspace tab (via =tabi-tab-buffers-function=). Without =tabspaces=, =tabi= inspects visible windows on the active tab. |
+| =project.el= | Automatic project-root tab naming via =tabi-dynamic-name=, or project-aware custom icon functions. |
+
+* Tab Anatomy & Remote Naming
+
+** Segment Layout
+Every tab is assembled from left to right using configurable character-width
+spacers (fractional widths are supported via scaled spaces):
+
+#+begin_example
+[padding-left] [icon] [icon-gap] [host-badge] [badge-gap] [label] [padding-right] [dirty-slot] [dirty-edge]
+#+end_example
+
+** How Remote Badges Work
+Because Emacs's =tab-bar= stores only a single name string per tab, =tabi=
+encodes remote TRAMP context directly in the stored tab name:
+
+: remote:<host>:<label>
+
+- =tabi-name-from-buffer= and =tabi-dynamic-name= produce this format
+  automatically whenever =default-directory= is remote.
+- =tabi-format-tab= strips =remote:<host>:= at render time, rendering =<host>=
+  with =tabi-badge= and =<label>= as the tab title.
+- Renaming a remote tab with =tab-rename= (=tab-bar-rename-tab=) keeps its
+  =remote:<host>:= prefix intact automatically.
+
+* Installation
+
+** Using =package-vc-install= (Emacs 29+)
+#+begin_src emacs-lisp
+(unless (package-installed-p 'tabi)
+  (package-vc-install "https://github.com/mabagar/tabi"))
+#+end_src
+
+** Using Elpaca
+#+begin_src emacs-lisp
+(use-package tabi
+  :ensure (:host github :repo "mabagar/tabi")
+  :demand t
+  :config
+  (tabi-mode 1))
+#+end_src
+
+** Local Checkout
+#+begin_src emacs-lisp
+(use-package tabi
+  :ensure nil
+  :load-path "/path/to/tabi"
+  :demand t
+  :config
+  (tabi-mode 1))
+#+end_src
+
+* Customization Reference
+
+All options and faces live under =M-x customize-group RET tabi=.
+
+** User Options (=defcustom=)
+
+| Variable | Default | Description |
+|----------+---------+-------------|
+| =tabi-icon-function= | =#'tabi-icon-from-rules= | Function =(TAB HOST)= returning an icon string or =(ICON . COLOR)=, or =nil= to disable icons. |
+| =tabi-icons= | =((local . (tabi-icon-home . nil)) (remote . (tabi-icon-remote . nil)))= | Alist mapping =local=, =remote= (fallback), or host regexps to =(ICON . COLOR)=. =ICON= is a string or function of =TAB=; =COLOR= is a hex string, face symbol, or =nil=. |
+| =tabi-icon-dim= | =0.5= | Fraction (=0.0= to =1.0=) to fade inactive icon colours toward the tab background, or =nil= for no fade. |
+| =tabi-underline-color= | ="#D333AD"= | Active tab underline colour: hex string, face symbol (uses =:foreground=), or =nil= to match active label colour. |
+| =tabi-padding-left= | =0= | Spaces before tab content (floats allowed). |
+| =tabi-padding-right= | =2= | Spaces after the tab label (floats allowed). |
+| =tabi-icon-gap= | =2.25= | Spaces between the icon and the next segment. |
+| =tabi-badge-gap= | =2.0= | Spaces between the remote host badge and the label. |
+| =tabi-dirty-string= | ="●"= | Unsaved-changes indicator string (supports propertized strings such as =nerd-icons=), or =nil= to hide the dirty slot. |
+| =tabi-dirty-edge= | =1.0= | Spaces after the dirty indicator slot. |
+| =tabi-tab-buffers-function= | =#'tabi-default-tab-buffers= | Function =(TAB INDEX)= (1-based =INDEX=) returning buffers belonging to =TAB=. |
+| =tabi-style-stock-faces= | =t= | When non-nil, strips boxes and overlines from stock =tab-bar= faces. |
+
+** Faces (=defface=)
+
+| Face | Purpose |
+|------+---------|
+| =tabi-active= | Active tab styling (inherits =tab-bar-tab=). |
+| =tabi-inactive= | Inactive tab styling (inherits =tab-bar-tab-inactive=). |
+| =tabi-hover= | Pointer hover highlight (inherits =highlight=). |
+| =tabi-icon= | Base icon face (set =:height=, =:family=, or fallback =:foreground= here). |
+| =tabi-badge= | Remote host badge styling (defaults to =:height 0.6=). |
+| =tabi-dirty-label= | Tab label face when all modified file buffers in that tab are hidden (defaults to italic =warning=). |
+| =tabi-dirty= | Unsaved-changes indicator face (inherits =tabi-dirty-label=, normal slant, =:height 0.8=). |
+
+** Built-in Helper Functions & Commands
+
+| Symbol | Type | Description |
+|--------+------+-------------|
+| =tabi-mode= | Command | Toggle =tabi= globally on or off. |
+| =tabi-redraw= | Command | Force an immediate =tab-bar= redraw. |
+| =tabi-refresh-faces= | Command | Recompute theme-derived underline colours (runs automatically on =enable-theme-functions=). |
+| =tabi-name-from-buffer= | Naming fn | Use with =tab-bar-tab-name-function= to name tabs after the selected buffer while preserving =remote:HOST:=. |
+| =tabi-dynamic-name= | Naming fn | Use with =tab-bar-tab-name-function= to name tabs after the local =project.el= root / directory or remote =remote:HOST:DIR=. |
+| =tabi-icon-from-rules= | Icon fn | Select icon and colour by matching =local=, host regexps, or =remote= in =tabi-icons=. |
+| =tabi-icon-from-buffer= | Icon fn | Display the current buffer's file/mode icon via =nerd-icons-icon-for-buffer=. |
+| =tabi-icon-home= | Glyph fn | Default local home icon (=nf-md-home= or =⌂=). |
+| =tabi-icon-remote= | Glyph fn | Default remote icon (=nf-cod-remote= or =⇄=). |
+| =tabi-default-tab-buffers= | Buffer fn | Default collector returning visible window buffers on =current-tab=. |
+
+* Configuration Examples
+
+** 1. Minimal Out-of-the-Box Config
+Uses pure built-in defaults—works identically in vanilla Emacs (with Unicode
+fallbacks) or alongside =nerd-icons=:
+
+#+begin_src emacs-lisp
+(use-package tab-bar
+  :ensure nil
+  :custom
+  (tab-bar-show 1)
+  (tab-bar-close-button-show nil)
+  (tab-bar-tab-name-function #'tabi-name-from-buffer)
+  :config
+  (tab-bar-mode 1))
+
+(use-package tabi
+  :ensure nil
+  :load-path "/path/to/tabi"
+  :demand t
+  :config
+  (tabi-mode 1))
+#+end_src
+
+** 2. Styled Out-of-the-Box Config (No Custom Functions)
+Customizes host regexp colours (bound to theme faces so they adapt to both
+light and dark themes), uses a Nerd Font floppy disk for dirty files, and
+tunes spacing and badge typography using only =defcustom= and =defface=
+options:
+
+#+begin_src emacs-lisp
+(use-package tabi
+  :ensure nil
+  :load-path "/path/to/tabi"
+  :demand t
+  :after nerd-icons
+  :custom
+  ;; Rule-based host icons with theme-derived colours
+  (tabi-icon-function #'tabi-icon-from-rules)
+  (tabi-icons
+   '((local              . (tabi-icon-home   . font-lock-function-name-face))
+     ("\\`prod-.*\\'"    . (tabi-icon-remote . error))
+     ("\\`staging\\'"    . (tabi-icon-remote . warning))
+     (remote             . (tabi-icon-remote . font-lock-constant-face))))
+
+  ;; Dim inactive tab icons by 45% toward the tab background
+  (tabi-icon-dim 0.45)
+
+  ;; Sync active underline to your theme's keyword face
+  (tabi-underline-color 'font-lock-keyword-face)
+
+  ;; Custom dirty glyph & spacing
+  (tabi-dirty-string (nerd-icons-faicon "nf-fa-floppy_disk"))
+  (tabi-padding-left 0.75)
+  (tabi-padding-right 1.75)
+  (tabi-icon-gap 1.5)
+  (tabi-badge-gap 1.25)
+  (tabi-dirty-edge 1.0)
+
+  :custom-face
+  (tabi-icon  ((t (:height 1.05))))
+  (tabi-badge ((t (:height 0.72 :weight semi-bold :inherit shadow))))
+
+  :config
+  (tabi-mode 1))
+#+end_src
+
+/Tip: Prefer file/mode icons on local tabs while keeping host colours for remotes? Set =local= in =tabi-icons= to =(tabi-icon-from-buffer . nil)=./
+
+** 3. Advanced Config (Custom Icon Functions & =tabspaces= Integration)
+Combines dynamic local icons (showing a Git repo glyph inside a project root
+and a laptop glyph otherwise), machine-specific remote silhouettes,
+immediate TRAMP buffer-switch redraws, and full background dirty-buffer
+detection via =tabspaces=:
+
+#+begin_src emacs-lisp
+(defun my/tab-buffers (tab i)
+  "Return all buffers in TAB (1-based index I) when `tabspaces-mode' is active."
+  (if (and (bound-and-true-p tabspaces-mode)
+           (fboundp 'tabspaces--buffer-list))
+      (tabspaces--buffer-list nil (1- i))
+    (tabi-default-tab-buffers tab i)))
+
+(use-package tabi
+  :ensure nil
+  :load-path "/path/to/tabi"
+  :demand t
+  :after nerd-icons
+  :init
+  (defun my/tabi-icon-local (tab)
+    "Show a repo icon when TAB's buffer is inside a project, else a laptop."
+    (let* ((buf (if (eq (car tab) 'current-tab)
+                    (window-buffer (selected-window))
+                  (let ((m (alist-get 'wc-point tab)))
+                    (and (markerp m) (marker-buffer m)))))
+           (dir (and (buffer-live-p buf)
+                     (buffer-local-value 'default-directory buf))))
+      (if (and dir (project-current nil dir))
+          (nerd-icons-octicon "nf-oct-repo")
+        (nerd-icons-mdicon "nf-md-laptop"))))
+
+  (defun my/tabi-icon-cluster (_tab)
+    "Server-rack glyph for HPC / compute nodes."
+    (nerd-icons-mdicon "nf-md-server_network"))
+
+  (defun my/tabi-icon-remote-host (_tab)
+    "Remote connection glyph for general SSH hosts."
+    (nerd-icons-codicon "nf-cod-vm_connect"))
+
+  :custom
+  (tabi-tab-buffers-function #'my/tab-buffers)
+  (tabi-icon-function #'tabi-icon-from-rules)
+  (tabi-icons
+   '((local                            . (my/tabi-icon-local       . font-lock-function-name-face))
+     ("\\`\\(harambe\\|jean-zay\\)\\'" . (my/tabi-icon-cluster     . font-lock-keyword-face))
+     ("\\`charon\\'"                   . (my/tabi-icon-remote-host . success))
+     (remote                           . (my/tabi-icon-remote-host . font-lock-constant-face))))
+  (tabi-icon-dim 0.45)
+  (tabi-underline-color 'font-lock-keyword-face)
+  (tabi-dirty-string (nerd-icons-faicon "nf-fa-floppy_disk"))
+  (tabi-padding-left 0.75)
+  (tabi-padding-right 1.75)
+  (tabi-icon-gap 1.5)
+  (tabi-badge-gap 1.25)
+  (tabi-dirty-edge 1.0)
+
+  :custom-face
+  (tabi-icon  ((t (:height 1.05))))
+  (tabi-badge ((t (:height 0.72 :weight semi-bold :inherit shadow))))
+
+  :config
+  ;; Refresh host badge and icon immediately when switching to a TRAMP buffer
+  (add-hook 'window-buffer-change-functions (lambda (&rest _) (tabi-redraw)))
+  (tabi-mode 1))
+#+end_src
+
+* Troubleshooting
+
+- *The tab bar is not visible:* =tabi= styles the tab bar but does not enable
+  it. Make sure =(tab-bar-mode 1)= is active and =tab-bar-show= is set to =1=
+  (show when more than one tab exists) or =t= (always show).
+- *Dirty indicator does not show for background buffers:* By default,
+  =tabi-default-tab-buffers= only checks windows currently displayed on the
+  active tab. Wire =tabi-tab-buffers-function= to =tabspaces--buffer-list=
+  (see Example 3) to track hidden buffers across all tabs.
+- *Icons render as empty boxes with hex codes:* Ensure a Nerd Font is
+  installed on your system and configured via =nerd-icons-font-family=, and
+  verify icon names with =M-x nerd-icons-insert=.
+- *Load-order error (=void-function tabi-name-from-buffer=):* Load =tabi=
+  eagerly (=:demand t=) before calling =(tab-bar-mode 1)= if
+  =tab-bar-tab-name-function= references a =tabi= function at startup.
