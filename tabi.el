@@ -1,23 +1,25 @@
-;;; tabi.el --- Clean, opinionated UI for tab-bar-mode -*- lexical-binding: t; -*-
+;;; tabi.el --- Composable, interactive UI for tab-bar-mode -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026
-;; Author: User
-;; Version: 0.1.0
+;; Author: mabagar
+;; Version: 0.2.0
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: frames, convenience, tab-bar
-;; URL: https://github.com/example/tabi
+;; URL: https://github.com/mabagar/tabi
 
 ;;; Commentary:
 
-;; `tabi' provides a clean, customizable visual layer for Emacs's built-in
-;; `tab-bar-mode':
+;; `tabi' provides a clean, composable visual and interactive layer for
+;; Emacs's built-in `tab-bar-mode':
 ;;
-;; - Rule-based or buffer-derived icons (with optional `nerd-icons' support
-;;   and automatic inactive tab dimming).
+;; - Ordered segment pipeline (`tabi-format') driven by plain Elisp functions.
+;; - Rule-based or buffer-derived icons with automatic inactive dimming.
 ;; - Remote TRAMP host badges extracted from `remote:HOST:LABEL' tab names,
 ;;   preserving host metadata across `tab-rename'.
-;; - Fixed-width unsaved-buffer indicators (preventing tab jitter) and
-;;   italicized labels when modified buffers in a tab are hidden.
+;; - Per-segment hover tooltips (`:help'), hover highlights (`:mouse-face'),
+;;   and click/wheel actions (`:on-click', `:mouse-2', `:mouse-3',
+;;   `:wheel-up', `:wheel-down').
+;; - Jitter-free width reservation (`:reserve') for toggleable indicators.
 ;; - Continuous active-tab underline synchronized with your active theme.
 ;;
 ;; Enable with `M-x tabi-mode' or `(tabi-mode 1)'.
@@ -33,13 +35,31 @@
 (declare-function nerd-icons-mdicon "ext:nerd-icons")
 (declare-function nerd-icons-codicon "ext:nerd-icons")
 (declare-function nerd-icons-icon-for-buffer "ext:nerd-icons")
+(declare-function project-root "project" (project))
 
 ;;;; Customization
 
 (defgroup tabi nil
-  "Clean visual appearance for `tab-bar-mode'."
+  "Clean, composable visual appearance for `tab-bar-mode'."
   :group 'tab-bar
   :prefix "tabi-")
+
+(defcustom tabi-format
+  '(tabi-segment-icon
+    tabi-segment-badge
+    tabi-segment-label)
+  "Ordered list of segment functions or literal spacers rendered in each tab.
+Each function is called with a context plist CTX and may return nil,
+a string, or a segment plist."
+  :type '(repeat (choice function string number))
+  :group 'tabi)
+
+(defcustom tabi-label-face-functions nil
+  "Abnormal hook of functions called with (CTX) by `tabi-segment-label'.
+Each function may return a face symbol, face plist, or list of faces
+to merge onto the tab label, or nil."
+  :type 'hook
+  :group 'tabi)
 
 (defcustom tabi-icon-function #'tabi-icon-from-rules
   "Function of TAB and HOST returning an icon, or nil to hide icons.
@@ -64,7 +84,7 @@ the icon's native colour."
   :group 'tabi)
 
 (defcustom tabi-icon-dim 0.5
-  "Fraction to fade inactive icon colours toward the background (0 to 1)."
+  "Fraction to fade dimmed inactive segments toward the background (0 to 1)."
   :type '(choice (const :tag "No fade" nil) number)
   :group 'tabi)
 
@@ -79,7 +99,7 @@ the icon's native colour."
   :group 'tabi)
 
 (defcustom tabi-padding-right 2
-  "Spaces after the label (floats allowed)."
+  "Spaces after tab content (floats allowed)."
   :type 'number
   :group 'tabi)
 
@@ -93,19 +113,9 @@ the icon's native colour."
   :type 'number
   :group 'tabi)
 
-(defcustom tabi-dirty-string "●"
-  "Unsaved-changes indicator string, or nil to hide its slot."
-  :type '(choice (const nil) string)
-  :group 'tabi)
-
-(defcustom tabi-dirty-edge 1.0
-  "Spaces after the dirty indicator slot."
-  :type 'number
-  :group 'tabi)
-
 (defcustom tabi-tab-buffers-function #'tabi-default-tab-buffers
   "Function called with (TAB INDEX) returning buffers belonging to TAB.
-INDEX is 1-based.  Used to detect unsaved file buffers per tab."
+INDEX is 1-based.  Used by `tabi-buffers' for extensions."
   :type 'function
   :group 'tabi)
 
@@ -130,7 +140,12 @@ INDEX is 1-based.  Used to detect unsaved file buffers per tab."
 
 (defface tabi-hover
   '((t :inherit highlight :box nil :overline nil))
-  "Face for a tab under the mouse pointer."
+  "Face for a non-interactive tab region under the mouse pointer."
+  :group 'tabi)
+
+(defface tabi-segment-hover
+  '((t :inherit highlight :box nil :overline nil))
+  "Default hover face for interactive segments with click or wheel actions."
   :group 'tabi)
 
 (defface tabi-icon
@@ -143,23 +158,70 @@ INDEX is 1-based.  Used to detect unsaved file buffers per tab."
   "Face for remote host badges."
   :group 'tabi)
 
-(defface tabi-dirty-label
-  '((t :inherit warning :weight normal :slant italic))
-  "Face for a tab label when all modified files in that tab are hidden."
-  :group 'tabi)
-
-(defface tabi-dirty
-  '((t :inherit tabi-dirty-label :slant normal :height 0.8))
-  "Face for the unsaved-changes indicator."
-  :group 'tabi)
-
-;;;; Constants & Internal Helpers
+;;;; Constants & Internal State
 
 (defconst tabi--remote-name-re "\\`remote:\\([^:]*\\):\\(.*\\)\\'"
   "Regexp matching encoded remote tab names `remote:HOST:LABEL'.")
 
 (defvar tabi--saved-settings nil
   "Saved `tab-bar' settings restored when `tabi-mode' is disabled.")
+
+(defvar tabi--hit-table (make-hash-table :test 'eq)
+  "Map from `tab-bar-map' item key symbol to `(:ctx CTX :actions ACTIONS)'.")
+
+(defvar tabi--pending-key nil
+  "Item key symbol recorded on `down-mouse-1' for button-release dispatch.")
+
+(defvar tabi--pending-right-key nil
+  "Item key symbol recorded on `down-mouse-3' for button-release dispatch.")
+
+(defvar tabi--redraw-timer nil
+  "Pending timer for `tabi-schedule-redraw'.")
+
+;;;; Public Context & Extension API
+
+(defun tabi-default-tab-buffers (tab _i)
+  "Default buffer collector for TAB: buffers displayed in TAB's windows."
+  (if (eq (car tab) 'current-tab)
+      (mapcar #'window-buffer (window-list))
+    (when-let* ((ws (alist-get 'ws tab)))
+      (delq nil
+            (mapcar (lambda (b) (if (bufferp b) b (get-buffer b)))
+                    (window-state-buffers ws))))))
+
+;;;###autoload
+(defun tabi-buffers (ctx)
+  "Return buffers belonging to the tab described by CTX."
+  (funcall tabi-tab-buffers-function
+           (plist-get ctx :tab)
+           (plist-get ctx :index)))
+
+;;;###autoload
+(defun tabi-select-tab (ctx)
+  "Switch focus to the tab described by CTX."
+  (when-let* ((idx (plist-get ctx :index)))
+    (tab-bar-select-tab idx)))
+
+;;;###autoload
+(defun tabi-redraw ()
+  "Force an immediate `tab-bar' redraw."
+  (interactive)
+  (when (fboundp 'tab-bar--update-tab-bar-lines)
+    (tab-bar--update-tab-bar-lines))
+  (force-mode-line-update t))
+
+;;;###autoload
+(defun tabi-schedule-redraw (&optional delay)
+  "Schedule a coalesced `tab-bar' redraw after DELAY seconds (default 0.05)."
+  (when (timerp tabi--redraw-timer)
+    (cancel-timer tabi--redraw-timer))
+  (setq tabi--redraw-timer
+        (run-with-timer (or delay 0.05) nil
+                        (lambda ()
+                          (setq tabi--redraw-timer nil)
+                          (tabi-redraw)))))
+
+;;;; Internal Tab Helpers
 
 (defun tabi--main-buffer (tab)
   "Return the selected window's buffer for TAB, when still available."
@@ -170,30 +232,17 @@ INDEX is 1-based.  Used to detect unsaved file buffers per tab."
     (let ((marker (alist-get 'wc-point tab)))
       (and (markerp marker) (marker-buffer marker)))))
 
-(defun tabi-default-tab-buffers (tab _i)
-  "Default buffer collector for TAB: visible window buffers on `current-tab'."
-  (when (eq (car tab) 'current-tab)
-    (mapcar #'window-buffer (window-list))))
-
-(defun tabi--buffers (tab i)
-  "Return buffers associated with TAB (1-based index I)."
-  (funcall tabi-tab-buffers-function tab i))
-
-(defun tabi--dirty-buffers (tab i)
-  "Return live, modified file-visiting buffers in TAB (1-based index I)."
-  (seq-filter (lambda (b)
-                (and (buffer-live-p b)
-                     (buffer-file-name b)
-                     (buffer-modified-p b)))
-              (tabi--buffers tab i)))
-
-(defun tabi--shown-p (buf tab)
-  "Return non-nil if BUF is currently displayed in one of TAB's windows."
-  (if (eq (car tab) 'current-tab)
-      (get-buffer-window buf)
-    (let ((shown (when-let* ((ws (alist-get 'ws tab)))
-                   (window-state-buffers ws))))
-      (or (memq buf shown) (member (buffer-name buf) shown)))))
+(defun tabi--make-context (name tab i)
+  "Construct a read-only segment context plist from NAME, TAB, and 1-based I."
+  (let ((parts (save-match-data
+                 (when (string-match tabi--remote-name-re name)
+                   (cons (match-string 1 name) (match-string 2 name))))))
+    (list :tab tab
+          :index i
+          :active (eq (car tab) 'current-tab)
+          :host (car parts)
+          :label (or (cdr parts) name)
+          :name name)))
 
 ;;;; Public Tab Naming Helpers
 
@@ -310,9 +359,9 @@ INDEX is 1-based.  Used to detect unsaved file buffers per tab."
     (set-face-attribute 'tabi-active nil :underline
                         (if color `(:color ,color :position t) '(:position t)))))
 
-(defun tabi--underline-face (tab)
-  "Return anonymous underline face plist if TAB is active, else nil."
-  (when (eq (car tab) 'current-tab)
+(defun tabi--underline-face (active)
+  "Return anonymous underline face plist if ACTIVE is non-nil, else nil."
+  (when active
     (let ((ul (face-attribute 'tabi-active :underline nil t)))
       (and ul (not (eq ul 'unspecified)) (list :underline ul)))))
 
@@ -340,108 +389,350 @@ INDEX is 1-based.  Used to detect unsaved file buffers per tab."
            (if (stringp fg) fg (tabi--spec-color (plist-get spec :inherit)))))
         ((consp spec) (seq-some #'tabi--spec-color spec))))
 
-(defun tabi--icon (icon tab)
-  "Propertize ICON for TAB with colour, optional inactive dimming, and underline."
-  (let ((raw (if (consp icon) (car icon) icon)))
-    (when (and (stringp raw) (> (length raw) 0))
-      (let* ((str (copy-sequence raw))
-             (len (length str))
-             (fg (or (and (consp icon) (tabi--spec-color (cdr icon)))
-                     (tabi--spec-color (get-text-property 0 'face str))
-                     (tabi--face-color 'tabi-icon :foreground)))
-             (bg (or (tabi--face-color 'tabi-inactive :background)
-                     (tabi--face-color 'default :background)))
-             (color (if (and fg tabi-icon-dim (not (eq (car tab) 'current-tab)))
-                        (or (tabi--blend fg bg tabi-icon-dim) fg)
-                      fg))
-             (ul (tabi--underline-face tab)))
-        (add-face-text-property 0 len 'tabi-icon nil str)
-        (when color (add-face-text-property 0 len (list :foreground color) nil str))
-        (when ul (add-face-text-property 0 len ul nil str))
-        str))))
-
-(defun tabi--space (width)
-  "Return WIDTH character widths of space, using a scaled space for fractions."
+(defun tabi--space (width &optional active)
+  "Return WIDTH character widths of space, styled with ACTIVE underline if any."
   (let* ((width (max 0 width))
          (whole (floor width))
-         (frac (- width whole)))
-    (concat (make-string whole ?\s)
-            (when (> frac 0.01)
-              (propertize " " 'face `(:height ,frac))))))
+         (frac (- width whole))
+         (ul (tabi--underline-face active))
+         (str (concat (make-string whole ?\s)
+                      (when (> frac 0.01)
+                        (propertize " " 'face `(:height ,frac))))))
+    (when (and ul (> (length str) 0))
+      (add-face-text-property 0 (length str) ul t str))
+    str))
 
-;;;; Rendering & Tooltips
+(defun tabi--reserve-space (sample tab active)
+  "Return pixel-matched whitespace equal to SAMPLE's rendered width."
+  (let* ((probe (copy-sequence sample))
+         (base-face (tabi-tab-face tab)))
+    (when (> (length probe) 0)
+      (add-face-text-property 0 (length probe) base-face t probe))
+    (let ((w (string-pixel-width probe))
+          (s (max 1 (string-pixel-width (propertize " " 'face base-face)))))
+      (tabi--space (/ (float w) s) active))))
+
+;;;; Built-in Segments
+
+(defun tabi-segment-icon (ctx)
+  "Built-in segment rendering the tab's icon from `tabi-icon-function'."
+  (when tabi-icon-function
+    (let* ((tab (plist-get ctx :tab))
+           (host (plist-get ctx :host))
+           (res (funcall tabi-icon-function tab host))
+           (raw (if (consp res) (car res) res))
+           (fg (and (consp res) (tabi--spec-color (cdr res)))))
+      (when (and (stringp raw) (> (length raw) 0))
+        (let ((str (copy-sequence raw)))
+          (add-face-text-property 0 (length str) 'tabi-icon t str)
+          (when fg
+            (add-face-text-property 0 (length str) (list :foreground fg) nil str))
+          (list :text str
+                :gap tabi-icon-gap
+                :dim t))))))
+
+(defun tabi-segment-badge (ctx)
+  "Built-in segment rendering the remote TRAMP host badge."
+  (when-let* ((host (plist-get ctx :host))
+              ((not (string-empty-p host))))
+    (list :text (propertize host 'face 'tabi-badge)
+          :gap tabi-badge-gap)))
+
+(defun tabi-segment-label (ctx)
+  "Built-in segment rendering the tab label and `tabi-label-face-functions'."
+  (let* ((label (copy-sequence (plist-get ctx :label)))
+         (faces (delq nil
+                      (mapcar (lambda (fn) (funcall fn ctx))
+                              tabi-label-face-functions))))
+    (when (and faces (> (length label) 0))
+      (add-face-text-property 0 (length label) faces nil label))
+    label))
+
+;;;; Segment Engine & Tab Formatting
 
 (defun tabi-tab-face (tab)
   "Return `tabi-active' or `tabi-inactive' for TAB."
   (if (eq (car tab) 'current-tab) 'tabi-active 'tabi-inactive))
 
-(defun tabi--dirty-slot (on tab)
-  "Return the dirty indicator when ON, else pixel-matched whitespace."
-  (let ((dot (propertize tabi-dirty-string 'face
-                         (delq nil (list (tabi--underline-face tab)
-                                         'tabi-dirty
-                                         (tabi-tab-face tab))))))
-    (if on
-        dot
-      (tabi--space (/ (float (string-pixel-width dot))
-                      (max 1 (string-pixel-width
-                              (propertize " " 'face (tabi-tab-face tab)))))))))
+(defun tabi-help-text (tab _i)
+  "Default fallback tooltip text for TAB."
+  (alist-get 'name tab))
 
-(defun tabi-help-text (tab i)
-  "Tooltip text for TAB (1-based index I), listing modified buffers."
-  (let ((names (mapcar #'buffer-name (tabi--dirty-buffers tab i))))
-    (concat (alist-get 'name tab)
-            (when names (concat "\nModified: " (string-join names ", "))))))
+(defun tabi--normalize-segment (entry ctx)
+  "Evaluate segment ENTRY with CTX and return a normalized plist, or nil."
+  (let ((raw (cond ((stringp entry) (list :text entry))
+                   ((numberp entry) (list :text (tabi--space entry)))
+                   ((functionp entry)
+                    (let ((res (funcall entry ctx)))
+                      (cond ((null res) nil)
+                            ((stringp res) (list :text res))
+                            ((consp res) res))))
+                   (t nil))))
+    (when raw
+      (let ((text (plist-get raw :text))
+            (reserve (plist-get raw :reserve)))
+        (when (or (and (stringp text) (> (length text) 0))
+                  (and (stringp reserve) (> (length reserve) 0)))
+          raw)))))
 
-(defun tabi-redraw ()
-  "Force an immediate `tab-bar' redraw."
-  (interactive)
-  (force-mode-line-update t))
+(defun tabi--render-segment (spec ctx)
+  "Render normalized segment SPEC for CTX.
+Return a cons `(TEXT . HIT-PLIST-OR-NIL)'."
+  (let* ((tab (plist-get ctx :tab))
+         (active (plist-get ctx :active))
+         (ul (tabi--underline-face active))
+         (reserve (plist-get spec :reserve))
+         (body (if reserve
+                   (tabi--reserve-space reserve tab active)
+                 (copy-sequence (plist-get spec :text))))
+         (len (length body))
+         (actions (unless reserve
+                    (list :on-click (plist-get spec :on-click)
+                          :mouse-2 (plist-get spec :mouse-2)
+                          :mouse-3 (plist-get spec :mouse-3)
+                          :wheel-up (plist-get spec :wheel-up)
+                          :wheel-down (plist-get spec :wheel-down))))
+         (help (unless reserve (plist-get spec :help)))
+         (interactive-p (or help (seq-some #'identity actions))))
+    (when (and (not reserve) (> len 0))
+      (when (and (plist-get spec :dim) tabi-icon-dim (not active))
+        (let* ((fg (or (tabi--spec-color (get-text-property 0 'face body))
+                       (tabi--face-color 'tabi-icon :foreground)
+                       (tabi--face-color 'tabi-inactive :foreground)))
+               (bg (or (tabi--face-color 'tabi-inactive :background)
+                       (tabi--face-color 'default :background)))
+               (dimmed (and fg bg (tabi--blend fg bg tabi-icon-dim))))
+          (when dimmed
+            (add-face-text-property 0 len (list :foreground dimmed) nil body))))
+      (when ul
+        (add-face-text-property 0 len ul t body))
+      (when interactive-p
+        (put-text-property 0 len 'mouse-face
+                           (or (plist-get spec :mouse-face) 'tabi-segment-hover)
+                           body)))
+    (let* ((gap (plist-get spec :gap))
+           (full (if (and (numberp gap) (> gap 0))
+                     (concat body (tabi--space gap active))
+                   body)))
+      (cons full
+            (when interactive-p
+              (list :ctx ctx
+                    :help help
+                    :actions actions))))))
+
+(defun tabi--finalize-label (str tab)
+  "Apply tab-level face and default hover highlight to STR for TAB."
+  (when (> (length str) 0)
+    (add-face-text-property 0 (length str) (tabi-tab-face tab) 'append str)
+    (unless (get-text-property 0 'mouse-face str)
+      (put-text-property 0 (length str) 'mouse-face 'tabi-hover str)))
+  str)
+
+(defun tabi--make-menu-item (key label tab i &optional help interactive-p)
+  "Build a `tab-bar-map' menu-item entry for KEY, LABEL, TAB, and 1-based I."
+  (let ((resolved-help
+         (cond ((functionp help) (funcall help tab))
+               ((stringp help) help)
+               ((functionp tab-bar-format-tab-help-text-function)
+                (funcall tab-bar-format-tab-help-text-function tab i))
+               (t (alist-get 'name tab)))))
+    `(,key menu-item ,(tabi--finalize-label label tab)
+           ,(if interactive-p #'tabi--segment-command #'tab-bar-select-tab)
+           :help ,resolved-help)))
 
 (defun tabi-format-tab (name tab i)
-  "Format tab NAME for TAB (1-based index I) with icon, badge, and dirty slot."
-  (let* ((parts (save-match-data
-                  (when (string-match tabi--remote-name-re name)
-                    (cons (match-string 1 name) (match-string 2 name)))))
-         (host (car parts))
-         (label (or (cdr parts) name))
-         (icon (and tabi-icon-function
-                    (tabi--icon (funcall tabi-icon-function tab host) tab)))
-         (dirty (tabi--dirty-buffers tab i))
-         (hidden (and dirty (not (seq-some (lambda (b) (tabi--shown-p b tab)) dirty)))))
-    (propertize
-     (concat (tabi--space tabi-padding-left)
-             (when icon (concat icon (tabi--space tabi-icon-gap)))
-             (when host (concat (propertize host 'face 'tabi-badge)
-                                (tabi--space tabi-badge-gap)))
-             (if hidden
-                 (propertize label 'face (delq nil (list (tabi--underline-face tab)
-                                                         'tabi-dirty-label)))
-               label)
-             (tabi--space tabi-padding-right)
-             (when tabi-dirty-string
-               (concat (tabi--dirty-slot dirty tab)
-                       (tabi--space tabi-dirty-edge))))
-     'mouse-face 'tabi-hover)))
+  "Format tab NAME for TAB (1-based index I) as a single string."
+  (let* ((ctx (tabi--make-context name tab i))
+         (active (plist-get ctx :active))
+         (parts (delq nil
+                      (mapcar (lambda (entry)
+                                (when-let* ((spec (tabi--normalize-segment entry ctx)))
+                                  (car (tabi--render-segment spec ctx))))
+                              tabi-format))))
+    (tabi--finalize-label
+     (concat (tabi--space tabi-padding-left active)
+             (apply #'concat parts)
+             (tabi--space tabi-padding-right active))
+     tab)))
+
+(defun tabi--format-tab-items (tab i)
+  "Build `tab-bar-map' menu-item entries for TAB (1-based index I)."
+  (let* ((raw-name (alist-get 'name tab))
+         (ctx (tabi--make-context raw-name tab i))
+         (active (plist-get ctx :active))
+         (base-key (if active 'current-tab (intern (format "tab-%d" i))))
+         (items nil)
+         (acc (tabi--space tabi-padding-left active))
+         (seg-idx 0)
+         (has-primary nil))
+    (dolist (entry tabi-format)
+      (when-let* ((spec (tabi--normalize-segment entry ctx)))
+        (let* ((rendered (tabi--render-segment spec ctx))
+               (text (car rendered))
+               (hit (cdr rendered)))
+          (if (not hit)
+              (setq acc (concat acc text))
+            (when (> (length acc) 0)
+              (let ((k (if has-primary
+                           (intern (format "tab-%d-seg-%d" i seg-idx))
+                         base-key)))
+                (setq has-primary t
+                      seg-idx (1+ seg-idx))
+                (push (tabi--make-menu-item k acc tab i nil nil) items)
+                (setq acc "")))
+            (let ((k (if has-primary
+                         (intern (format "tab-%d-seg-%d" i seg-idx))
+                       base-key)))
+              (setq has-primary t
+                    seg-idx (1+ seg-idx))
+              (puthash k hit tabi--hit-table)
+              (push (tabi--make-menu-item k text tab i (plist-get hit :help) t) items))))))
+    (setq acc (concat acc (tabi--space tabi-padding-right active)))
+    (when (or (> (length acc) 0) (not has-primary))
+      (let ((k (if has-primary
+                   (intern (format "tab-%d-seg-%d" i seg-idx))
+                 base-key)))
+        (push (tabi--make-menu-item k acc tab i nil nil) items)))
+    (let ((sep (when (> i 1)
+                 (let ((s (or tab-bar-separator " ")))
+                   (when (and (stringp s) (> (length s) 0))
+                     `((,(intern (format "sep-%d" i)) menu-item ,s ignore)))))))
+      (append sep (nreverse items)))))
+
+(defun tabi-format-tabs ()
+  "Produce interactive segment `menu-item's for all tabs in `tab-bar-format'."
+  (clrhash tabi--hit-table)
+  (let ((i 0))
+    (mapcan (lambda (tab)
+              (setq i (1+ i))
+              (tabi--format-tab-items tab i))
+            (funcall tab-bar-tabs-function))))
+
+;;;; Pointer Hit-Testing & Dispatch
+
+(defun tabi--segment-command ()
+  "Placeholder command for interactive `tabi' `menu-item' segments."
+  (interactive))
+
+(defun tabi--key-at (position)
+  "Return the `tab-bar-map' item key symbol at event POSITION, or nil."
+  (when-let* ((item (tab-bar--event-to-item position)))
+    (car item)))
+
+(defun tabi--strip-segment-suffix (orig key)
+  "Allow `tab-bar--key-to-number' to recognize `tab-N-seg-M' keys."
+  (if (and (symbolp key)
+           (string-match "\\`\\(tab-[0-9]+\\)-seg-[0-9]+\\'" (symbol-name key)))
+      (funcall orig (intern (match-string 1 (symbol-name key))))
+    (funcall orig key)))
+
+(defun tabi--around-mouse-down-1 (orig event)
+  "Defer `:on-click' until button release when pressing an interactive segment."
+  (let* ((key (tabi--key-at (event-start event)))
+         (hit (and key (gethash key tabi--hit-table)))
+         (actions (plist-get hit :actions)))
+    (if (plist-get actions :on-click)
+        (setq tabi--pending-key key)
+      (setq tabi--pending-key nil)
+      (funcall orig event))))
+
+(defun tabi--around-mouse-1 (orig event)
+  "Trigger `:on-click' on release if released on the pressed segment."
+  (if tabi--pending-key
+      (let* ((pending tabi--pending-key)
+             (key (or (tabi--key-at (event-end event))
+                      (tabi--key-at (event-start event))))
+             (hit (and key (gethash key tabi--hit-table)))
+             (fn (plist-get (plist-get hit :actions) :on-click)))
+        (setq tabi--pending-key nil)
+        (when (and fn (eq key pending))
+          (funcall fn (plist-get hit :ctx))))
+    (funcall orig event)))
+
+(defun tabi--around-mouse-2 (orig event)
+  "Dispatch `:mouse-2' on interactive segments, else call ORIG."
+  (let* ((key (tabi--key-at (event-start event)))
+         (hit (and key (gethash key tabi--hit-table)))
+         (fn (plist-get (plist-get hit :actions) :mouse-2)))
+    (if fn
+        (funcall fn (plist-get hit :ctx))
+      (funcall orig event))))
+
+(defun tabi--around-mouse-down-3 (orig event)
+  "Defer `:mouse-3' until button release when pressing an interactive segment."
+  (let* ((key (tabi--key-at (event-start event)))
+         (hit (and key (gethash key tabi--hit-table)))
+         (fn (plist-get (plist-get hit :actions) :mouse-3)))
+    (if fn
+        (setq tabi--pending-right-key key)
+      (setq tabi--pending-right-key nil)
+      (funcall orig event))))
+
+(defun tabi--mouse-3 (event)
+  "Trigger `:mouse-3' on release if released on the pressed segment."
+  (interactive "e")
+  (if tabi--pending-right-key
+      (let* ((pending tabi--pending-right-key)
+             (key (or (tabi--key-at (event-end event))
+                      (tabi--key-at (event-start event))))
+             (hit (and key (gethash key tabi--hit-table)))
+             (fn (plist-get (plist-get hit :actions) :mouse-3)))
+        (setq tabi--pending-right-key nil)
+        (when (and fn (eq key pending))
+          (funcall fn (plist-get hit :ctx))))
+    (let ((fallback (alist-get 'mouse-3-binding tabi--saved-settings)))
+      (when (commandp fallback)
+        (call-interactively fallback)))))
+
+(defun tabi--mouse-wheel-up (event)
+  "Dispatch `:wheel-up' on interactive segments, else delegate to prior binding."
+  (interactive "e")
+  (let* ((key (tabi--key-at (event-start event)))
+         (hit (and key (gethash key tabi--hit-table)))
+         (fn (plist-get (plist-get hit :actions) :wheel-up))
+         (fallback (alist-get 'wheel-up-binding tabi--saved-settings)))
+    (cond (fn (funcall fn (plist-get hit :ctx)))
+          ((commandp fallback) (call-interactively fallback)))))
+
+(defun tabi--mouse-wheel-down (event)
+  "Dispatch `:wheel-down' on interactive segments, else delegate to prior binding."
+  (interactive "e")
+  (let* ((key (tabi--key-at (event-start event)))
+         (hit (and key (gethash key tabi--hit-table)))
+         (fn (plist-get (plist-get hit :actions) :wheel-down))
+         (fallback (alist-get 'wheel-down-binding tabi--saved-settings)))
+    (cond (fn (funcall fn (plist-get hit :ctx)))
+          ((commandp fallback) (call-interactively fallback)))))
 
 ;;;; Minor Mode
 
 ;;;###autoload
 (define-minor-mode tabi-mode
-  "Toggle clean icon, badge, and dirty-indicator rendering for `tab-bar-mode'."
+  "Toggle composable, interactive `tab-bar-mode' rendering."
   :global t
   :group 'tabi
   (if tabi-mode
       (progn
         (setq tabi--saved-settings
-              (list (cons 'tab-bar-tab-face-function tab-bar-tab-face-function)
+              (list (cons 'tab-bar-format (copy-sequence tab-bar-format))
+                    (cons 'tab-bar-tab-face-function tab-bar-tab-face-function)
                     (cons 'tab-bar-tab-name-format-function tab-bar-tab-name-format-function)
                     (cons 'tab-bar-tab-name-format-functions (copy-sequence tab-bar-tab-name-format-functions))
                     (cons 'tab-bar-format-tab-help-text-function tab-bar-format-tab-help-text-function)
-                    (cons 'tab-bar-auto-width tab-bar-auto-width)))
+                    (cons 'tab-bar-auto-width tab-bar-auto-width)
+                    (cons 'mouse-3-binding (lookup-key tab-bar-map [mouse-3]))
+                    (cons 'drag-mouse-3-binding (lookup-key tab-bar-map [drag-mouse-3]))
+                    (cons 'wheel-up-binding (lookup-key tab-bar-map [wheel-up]))
+                    (cons 'wheel-down-binding (lookup-key tab-bar-map [wheel-down]))))
         (when tabi-style-stock-faces
           (tabi--apply-stock-face-defaults))
-        (setq tab-bar-tab-face-function #'tabi-tab-face
+        (setq tab-bar-format
+              (mapcar (lambda (item)
+                        (if (memq item '(tab-bar-format-tabs tab-bar-format-tabs-groups))
+                            #'tabi-format-tabs
+                          item))
+                      tab-bar-format)
+              tab-bar-tab-face-function #'tabi-tab-face
               tab-bar-tab-name-format-function #'tab-bar-tab-name-format-default
               tab-bar-tab-name-format-functions
               '(tabi-format-tab
@@ -450,20 +741,51 @@ INDEX is 1-based.  Used to detect unsaved file buffers per tab."
                 tab-bar-tab-name-format-face)
               tab-bar-format-tab-help-text-function #'tabi-help-text
               tab-bar-auto-width nil)
+        (define-key tab-bar-map [mouse-3] #'tabi--mouse-3)
+        (define-key tab-bar-map [drag-mouse-3] #'tabi--mouse-3)
+        (define-key tab-bar-map [wheel-up] #'tabi--mouse-wheel-up)
+        (define-key tab-bar-map [wheel-down] #'tabi--mouse-wheel-down)
         (advice-add 'tab-bar-rename-tab :around #'tabi--preserve-remote-tag)
+        (advice-add 'tab-bar--key-to-number :around #'tabi--strip-segment-suffix)
+        (advice-add 'tab-bar-mouse-down-1 :around #'tabi--around-mouse-down-1)
+        (advice-add 'tab-bar-mouse-1 :around #'tabi--around-mouse-1)
+        (advice-add 'tab-bar-mouse-move-tab :around #'tabi--around-mouse-1)
+        (advice-add 'tab-bar-mouse-close-tab :around #'tabi--around-mouse-2)
+        (advice-add 'tab-bar-mouse-context-menu :around #'tabi--around-mouse-down-3)
         (add-hook 'enable-theme-functions #'tabi-refresh-faces)
-        (add-hook 'first-change-hook #'tabi-redraw)
-        (add-hook 'after-save-hook #'tabi-redraw)
         (tabi-refresh-faces)
         (tabi-redraw))
+    (when (timerp tabi--redraw-timer)
+      (cancel-timer tabi--redraw-timer)
+      (setq tabi--redraw-timer nil))
+    (setq tabi--pending-key nil
+          tabi--pending-right-key nil)
+    (clrhash tabi--hit-table)
     (advice-remove 'tab-bar-rename-tab #'tabi--preserve-remote-tag)
+    (advice-remove 'tab-bar--key-to-number #'tabi--strip-segment-suffix)
+    (advice-remove 'tab-bar-mouse-down-1 #'tabi--around-mouse-down-1)
+    (advice-remove 'tab-bar-mouse-1 #'tabi--around-mouse-1)
+    (advice-remove 'tab-bar-mouse-move-tab #'tabi--around-mouse-1)
+    (advice-remove 'tab-bar-mouse-close-tab #'tabi--around-mouse-2)
+    (advice-remove 'tab-bar-mouse-context-menu #'tabi--around-mouse-down-3)
     (remove-hook 'enable-theme-functions #'tabi-refresh-faces)
-    (remove-hook 'first-change-hook #'tabi-redraw)
-    (remove-hook 'after-save-hook #'tabi-redraw)
+    (define-key tab-bar-map [mouse-3]
+                (alist-get 'mouse-3-binding tabi--saved-settings))
+    (define-key tab-bar-map [drag-mouse-3]
+                (alist-get 'drag-mouse-3-binding tabi--saved-settings))
+    (define-key tab-bar-map [wheel-up]
+                (alist-get 'wheel-up-binding tabi--saved-settings))
+    (define-key tab-bar-map [wheel-down]
+                (alist-get 'wheel-down-binding tabi--saved-settings))
     (dolist (entry tabi--saved-settings)
-      (set (car entry) (cdr entry)))
+      (unless (memq (car entry) '(mouse-3-binding drag-mouse-3-binding wheel-up-binding wheel-down-binding))
+        (set (car entry) (cdr entry))))
     (setq tabi--saved-settings nil)
     (tabi-redraw)))
+
+(when (bound-and-true-p tabi-mode)
+  (tabi-mode -1)
+  (tabi-mode 1))
 
 (provide 'tabi)
 ;;; tabi.el ends here
