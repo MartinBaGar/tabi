@@ -39,7 +39,7 @@
   :type 'number
   :group 'tabi-dirty)
 
-(defcustom tabi-dirty-reserve t
+(defcustom tabi-dirty-reserve nil
   "When non-nil, reserve the indicator's pixel width on clean tabs.
 This prevents horizontal tab jitter when buffers are modified or saved."
   :type 'boolean

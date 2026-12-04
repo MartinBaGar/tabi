@@ -32,10 +32,10 @@
 (require 'subr-x)
 (require 'tab-bar)
 
+(declare-function project-root "project" (project))
 (declare-function nerd-icons-mdicon "ext:nerd-icons")
 (declare-function nerd-icons-codicon "ext:nerd-icons")
 (declare-function nerd-icons-icon-for-buffer "ext:nerd-icons")
-(declare-function project-root "project" (project))
 
 ;;;; Customization
 
@@ -104,12 +104,17 @@ the icon's native colour."
   :group 'tabi)
 
 (defcustom tabi-icon-gap 2.25
-  "Spaces after the icon; fractional parts use shrunk spaces."
+  "Spaces after the icon when followed by another segment."
   :type 'number
   :group 'tabi)
 
 (defcustom tabi-badge-gap 2.0
-  "Spaces after the remote host badge."
+  "Spaces after the remote host badge when followed by another segment."
+  :type 'number
+  :group 'tabi)
+
+(defcustom tabi-label-gap 1.5
+  "Spaces after the tab label when followed by another segment."
   :type 'number
   :group 'tabi)
 
@@ -446,7 +451,8 @@ INDEX is 1-based.  Used by `tabi-buffers' for extensions."
                               tabi-label-face-functions))))
     (when (and faces (> (length label) 0))
       (add-face-text-property 0 (length label) faces nil label))
-    label))
+    (list :text label
+          :gap tabi-label-gap)))
 
 ;;;; Segment Engine & Tab Formatting
 
@@ -475,8 +481,9 @@ INDEX is 1-based.  Used by `tabi-buffers' for extensions."
                   (and (stringp reserve) (> (length reserve) 0)))
           raw)))))
 
-(defun tabi--render-segment (spec ctx)
+(defun tabi--render-segment (spec ctx &optional has-next)
   "Render normalized segment SPEC for CTX.
+When HAS-NEXT is non-nil, append SPEC's `:gap' spacing.
 Return a cons `(TEXT . HIT-PLIST-OR-NIL)'."
   (let* ((tab (plist-get ctx :tab))
          (active (plist-get ctx :active))
@@ -511,7 +518,7 @@ Return a cons `(TEXT . HIT-PLIST-OR-NIL)'."
                            (or (plist-get spec :mouse-face) 'tabi-segment-hover)
                            body)))
     (let* ((gap (plist-get spec :gap))
-           (full (if (and (numberp gap) (> gap 0))
+           (full (if (and has-next (numberp gap) (> gap 0))
                      (concat body (tabi--space gap active))
                    body)))
       (cons full
@@ -544,11 +551,12 @@ Return a cons `(TEXT . HIT-PLIST-OR-NIL)'."
   "Format tab NAME for TAB (1-based index I) as a single string."
   (let* ((ctx (tabi--make-context name tab i))
          (active (plist-get ctx :active))
-         (parts (delq nil
+         (specs (delq nil
                       (mapcar (lambda (entry)
-                                (when-let* ((spec (tabi--normalize-segment entry ctx)))
-                                  (car (tabi--render-segment spec ctx))))
-                              tabi-format))))
+                                (tabi--normalize-segment entry ctx))
+                              tabi-format)))
+         (parts (cl-loop for (spec . rest) on specs
+                         collect (car (tabi--render-segment spec ctx rest)))))
     (tabi--finalize-label
      (concat (tabi--space tabi-padding-left active)
              (apply #'concat parts)
@@ -561,32 +569,35 @@ Return a cons `(TEXT . HIT-PLIST-OR-NIL)'."
          (ctx (tabi--make-context raw-name tab i))
          (active (plist-get ctx :active))
          (base-key (if active 'current-tab (intern (format "tab-%d" i))))
+         (specs (delq nil
+                      (mapcar (lambda (entry)
+                                (tabi--normalize-segment entry ctx))
+                              tabi-format)))
          (items nil)
          (acc (tabi--space tabi-padding-left active))
          (seg-idx 0)
          (has-primary nil))
-    (dolist (entry tabi-format)
-      (when-let* ((spec (tabi--normalize-segment entry ctx)))
-        (let* ((rendered (tabi--render-segment spec ctx))
-               (text (car rendered))
-               (hit (cdr rendered)))
-          (if (not hit)
-              (setq acc (concat acc text))
-            (when (> (length acc) 0)
-              (let ((k (if has-primary
-                           (intern (format "tab-%d-seg-%d" i seg-idx))
-                         base-key)))
-                (setq has-primary t
-                      seg-idx (1+ seg-idx))
-                (push (tabi--make-menu-item k acc tab i nil nil) items)
-                (setq acc "")))
-            (let ((k (if has-primary
-                         (intern (format "tab-%d-seg-%d" i seg-idx))
-                       base-key)))
-              (setq has-primary t
-                    seg-idx (1+ seg-idx))
-              (puthash k hit tabi--hit-table)
-              (push (tabi--make-menu-item k text tab i (plist-get hit :help) t) items))))))
+    (cl-loop for (spec . rest) on specs do
+             (let* ((rendered (tabi--render-segment spec ctx rest))
+                    (text (car rendered))
+                    (hit (cdr rendered)))
+               (if (not hit)
+                   (setq acc (concat acc text))
+                 (when (> (length acc) 0)
+                   (let ((k (if has-primary
+                                (intern (format "tab-%d-seg-%d" i seg-idx))
+                              base-key)))
+                     (setq has-primary t
+                           seg-idx (1+ seg-idx))
+                     (push (tabi--make-menu-item k acc tab i nil nil) items)
+                     (setq acc "")))
+                 (let ((k (if has-primary
+                              (intern (format "tab-%d-seg-%d" i seg-idx))
+                            base-key)))
+                   (setq has-primary t
+                         seg-idx (1+ seg-idx))
+                   (puthash k hit tabi--hit-table)
+                   (push (tabi--make-menu-item k text tab i (plist-get hit :help) t) items)))))
     (setq acc (concat acc (tabi--space tabi-padding-right active)))
     (when (or (> (length acc) 0) (not has-primary))
       (let ((k (if has-primary
