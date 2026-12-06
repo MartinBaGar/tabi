@@ -18,7 +18,8 @@
 ;;   preserving host metadata across `tab-rename'.
 ;; - Per-segment hover tooltips (`:help'), hover highlights (`:mouse-face'),
 ;;   and click/wheel actions (`:on-click', `:mouse-2', `:mouse-3',
-;;   `:wheel-up', `:wheel-down').
+;;   `:wheel-up', `:wheel-down'), while preserving native `tab-bar' actions
+;;   on non-interactive tab regions.
 ;; - Jitter-free width reservation (`:reserve') for toggleable indicators.
 ;; - Continuous active-tab underline synchronized with your active theme.
 ;;
@@ -168,17 +169,18 @@ INDEX is 1-based.  Used by `tabi-buffers' for extensions."
 (defconst tabi--remote-name-re "\\`remote:\\([^:]*\\):\\(.*\\)\\'"
   "Regexp matching encoded remote tab names `remote:HOST:LABEL'.")
 
+(defconst tabi--stock-faces
+  '(tab-bar tab-bar-tab tab-bar-tab-inactive tab-bar-tab-highlight)
+  "Stock `tab-bar' faces styled when `tabi-style-stock-faces' is non-nil.")
+
 (defvar tabi--saved-settings nil
   "Saved `tab-bar' settings restored when `tabi-mode' is disabled.")
 
 (defvar tabi--hit-table (make-hash-table :test 'eq)
   "Map from `tab-bar-map' item key symbol to `(:ctx CTX :actions ACTIONS)'.")
 
-(defvar tabi--pending-key nil
-  "Item key symbol recorded on `down-mouse-1' for button-release dispatch.")
-
-(defvar tabi--pending-right-key nil
-  "Item key symbol recorded on `down-mouse-3' for button-release dispatch.")
+(defvar tabi--press nil
+  "Active pointer press plist `(:button N :key KEY :tab TAB-NUM)'.")
 
 (defvar tabi--redraw-timer nil
   "Pending timer for `tabi-schedule-redraw'.")
@@ -544,7 +546,9 @@ Return a cons `(TEXT . HIT-PLIST-OR-NIL)'."
                 (funcall tab-bar-format-tab-help-text-function tab i))
                (t (alist-get 'name tab)))))
     `(,key menu-item ,(tabi--finalize-label label tab)
-           ,(if interactive-p #'tabi--segment-command #'tab-bar-select-tab)
+           ,(if interactive-p
+                #'tabi--segment-command
+              `(lambda () (interactive) (tab-bar-select-tab ,i)))
            :help ,resolved-help)))
 
 (defun tabi-format-tab (name tab i)
@@ -638,26 +642,40 @@ Return a cons `(TEXT . HIT-PLIST-OR-NIL)'."
     (funcall orig key)))
 
 (defun tabi--around-mouse-down-1 (orig event)
-  "Defer `:on-click' until button release when pressing an interactive segment."
+  "Record pressed segment or tab on `down-mouse-1' for button-release dispatch."
   (let* ((key (tabi--key-at (event-start event)))
          (hit (and key (gethash key tabi--hit-table)))
-         (actions (plist-get hit :actions)))
-    (if (plist-get actions :on-click)
-        (setq tabi--pending-key key)
-      (setq tabi--pending-key nil)
-      (funcall orig event))))
+         (fn (plist-get (plist-get hit :actions) :on-click))
+         (tab-num (and key (tab-bar--key-to-number key))))
+    (cond
+     (fn
+      (setq tabi--press (list :button 1 :key key :tab tab-num)))
+     ((integerp tab-num)
+      (setq tabi--press (list :button 1 :tab tab-num)))
+     (t
+      (setq tabi--press nil)
+      (funcall orig event)))))
 
 (defun tabi--around-mouse-1 (orig event)
-  "Trigger `:on-click' on release if released on the pressed segment."
-  (if tabi--pending-key
-      (let* ((pending tabi--pending-key)
-             (key (or (tabi--key-at (event-end event))
-                      (tabi--key-at (event-start event))))
-             (hit (and key (gethash key tabi--hit-table)))
-             (fn (plist-get (plist-get hit :actions) :on-click)))
-        (setq tabi--pending-key nil)
-        (when (and fn (eq key pending))
-          (funcall fn (plist-get hit :ctx))))
+  "Dispatch `:on-click' or select pressed tab on button release."
+  (if (eql (plist-get tabi--press :button) 1)
+      (let* ((press tabi--press)
+             (pending-key (plist-get press :key))
+             (pending-tab (plist-get press :tab))
+             (rel-key (or (tabi--key-at (event-end event))
+                          (tabi--key-at (event-start event))))
+             (rel-tab (and rel-key (tab-bar--key-to-number rel-key))))
+        (setq tabi--press nil)
+        (cond
+         (pending-key
+          (when (eq rel-key pending-key)
+            (when-let* ((hit (gethash pending-key tabi--hit-table))
+                        (fn (plist-get (plist-get hit :actions) :on-click)))
+              (funcall fn (plist-get hit :ctx)))))
+         ((or (null rel-tab) (eql rel-tab pending-tab))
+          (tab-bar-select-tab pending-tab))
+         (t
+          (funcall orig event))))
     (funcall orig event)))
 
 (defun tabi--around-mouse-2 (orig event)
@@ -675,22 +693,22 @@ Return a cons `(TEXT . HIT-PLIST-OR-NIL)'."
          (hit (and key (gethash key tabi--hit-table)))
          (fn (plist-get (plist-get hit :actions) :mouse-3)))
     (if fn
-        (setq tabi--pending-right-key key)
-      (setq tabi--pending-right-key nil)
+        (setq tabi--press (list :button 3 :key key))
+      (setq tabi--press nil)
       (funcall orig event))))
 
 (defun tabi--mouse-3 (event)
   "Trigger `:mouse-3' on release if released on the pressed segment."
   (interactive "e")
-  (if tabi--pending-right-key
-      (let* ((pending tabi--pending-right-key)
-             (key (or (tabi--key-at (event-end event))
-                      (tabi--key-at (event-start event))))
-             (hit (and key (gethash key tabi--hit-table)))
-             (fn (plist-get (plist-get hit :actions) :mouse-3)))
-        (setq tabi--pending-right-key nil)
-        (when (and fn (eq key pending))
-          (funcall fn (plist-get hit :ctx))))
+  (if (eql (plist-get tabi--press :button) 3)
+      (let* ((pending-key (plist-get tabi--press :key))
+             (rel-key (or (tabi--key-at (event-end event))
+                          (tabi--key-at (event-start event)))))
+        (setq tabi--press nil)
+        (when (eq rel-key pending-key)
+          (when-let* ((hit (gethash pending-key tabi--hit-table))
+                      (fn (plist-get (plist-get hit :actions) :mouse-3)))
+            (funcall fn (plist-get hit :ctx)))))
     (let ((fallback (alist-get 'mouse-3-binding tabi--saved-settings)))
       (when (commandp fallback)
         (call-interactively fallback)))))
@@ -725,16 +743,21 @@ Return a cons `(TEXT . HIT-PLIST-OR-NIL)'."
   (if tabi-mode
       (progn
         (setq tabi--saved-settings
-              (list (cons 'tab-bar-format (copy-sequence tab-bar-format))
-                    (cons 'tab-bar-tab-face-function tab-bar-tab-face-function)
-                    (cons 'tab-bar-tab-name-format-function tab-bar-tab-name-format-function)
-                    (cons 'tab-bar-tab-name-format-functions (copy-sequence tab-bar-tab-name-format-functions))
-                    (cons 'tab-bar-format-tab-help-text-function tab-bar-format-tab-help-text-function)
-                    (cons 'tab-bar-auto-width tab-bar-auto-width)
-                    (cons 'mouse-3-binding (lookup-key tab-bar-map [mouse-3]))
-                    (cons 'drag-mouse-3-binding (lookup-key tab-bar-map [drag-mouse-3]))
-                    (cons 'wheel-up-binding (lookup-key tab-bar-map [wheel-up]))
-                    (cons 'wheel-down-binding (lookup-key tab-bar-map [wheel-down]))))
+              (append
+               (list (cons 'tab-bar-format (copy-sequence tab-bar-format))
+                     (cons 'tab-bar-tab-face-function tab-bar-tab-face-function)
+                     (cons 'tab-bar-tab-name-format-function tab-bar-tab-name-format-function)
+                     (cons 'tab-bar-tab-name-format-functions (copy-sequence tab-bar-tab-name-format-functions))
+                     (cons 'tab-bar-format-tab-help-text-function tab-bar-format-tab-help-text-function)
+                     (cons 'tab-bar-auto-width tab-bar-auto-width)
+                     (cons 'mouse-3-binding (lookup-key tab-bar-map [mouse-3]))
+                     (cons 'drag-mouse-3-binding (lookup-key tab-bar-map [drag-mouse-3]))
+                     (cons 'wheel-up-binding (lookup-key tab-bar-map [wheel-up]))
+                     (cons 'wheel-down-binding (lookup-key tab-bar-map [wheel-down])))
+               (mapcar (lambda (face)
+                         (cons (intern (format "face-spec-%s" face))
+                               (get face 'face-defface-spec)))
+                       tabi--stock-faces)))
         (when tabi-style-stock-faces
           (tabi--apply-stock-face-defaults))
         (setq tab-bar-format
@@ -769,8 +792,7 @@ Return a cons `(TEXT . HIT-PLIST-OR-NIL)'."
     (when (timerp tabi--redraw-timer)
       (cancel-timer tabi--redraw-timer)
       (setq tabi--redraw-timer nil))
-    (setq tabi--pending-key nil
-          tabi--pending-right-key nil)
+    (setq tabi--press nil)
     (clrhash tabi--hit-table)
     (advice-remove 'tab-bar-rename-tab #'tabi--preserve-remote-tag)
     (advice-remove 'tab-bar--key-to-number #'tabi--strip-segment-suffix)
@@ -788,8 +810,13 @@ Return a cons `(TEXT . HIT-PLIST-OR-NIL)'."
                 (alist-get 'wheel-up-binding tabi--saved-settings))
     (define-key tab-bar-map [wheel-down]
                 (alist-get 'wheel-down-binding tabi--saved-settings))
+    (dolist (face tabi--stock-faces)
+      (when-let* ((spec (alist-get (intern (format "face-spec-%s" face))
+                                   tabi--saved-settings)))
+        (tabi--default-spec face spec)))
     (dolist (entry tabi--saved-settings)
-      (unless (memq (car entry) '(mouse-3-binding drag-mouse-3-binding wheel-up-binding wheel-down-binding))
+      (unless (or (memq (car entry) '(mouse-3-binding drag-mouse-3-binding wheel-up-binding wheel-down-binding))
+                  (string-prefix-p "face-spec-" (symbol-name (car entry))))
         (set (car entry) (cdr entry))))
     (setq tabi--saved-settings nil)
     (tabi-redraw)))
