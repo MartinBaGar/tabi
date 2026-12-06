@@ -1,374 +1,188 @@
-#+TITLE: tabi — Composable, Interactive UI for Emacs =tab-bar-mode=
-#+AUTHOR: mabagar
+#+TITLE: tabi — composable captions for the Emacs tab bar
 #+OPTIONS: toc:2 num:nil
 
-=tabi= is a visual and interactive presentation layer for Emacs's built-in
-=tab-bar-mode=. It turns each tab into a composable list of plain Elisp
-segment functions—supporting icons, remote TRAMP host badges, continuous
-active-tab underlines, scoped hover tooltips, and Waybar-style click/wheel
-actions—while leaving workspace management and keybindings to Emacs and your
-preferred workflow packages.
+=tabi= changes how a tab looks without changing what the tab contains. A caption is an ordered list of small functions called /segments/. A segment can be plain text, or it can have its own tooltip and left-click action. The rest of the tab keeps its native behavior.
 
-* Architecture & Capabilities
+For example, a tab named =remote:atlas:src= displays as =⇄ atlas src=. The arrow, host badge, and label can be styled independently. Rendering the caption does not rename the tab or connect to the host.
 
-** Core (=tabi.el=)
-Core focuses strictly on tab identity (=icon=, =badge=, =label=) and the
-rendering/pointer engine, requiring zero external packages (Emacs 29.1+):
+Tested on Emacs 31.1 with PGTK. The default icons are Unicode characters; no icon package or special icon font is required.
 
-- *Composable Segment Pipeline (=tabi-format=):* Tabs are rendered from an
-  ordered list of ordinary functions. Built-in segments use the exact same
-  public contract as user extensions.
-- *Icon System (=tabi-icon-function= & =tabi-icons=):* Display local/remote
-  icons, per-host regexp rules, or buffer file/mode icons, falling back
-  cleanly to Unicode (=⌂= and =⇄=) when =nerd-icons= is absent.
-- *Inactive Dimming (=tabi-icon-dim=):* Smoothly blends inactive segment
-  foreground colours toward the tab background so the active tab stands out
-  across light and dark themes.
-- *TRAMP Host Badges:* Parses =remote:HOST:LABEL= tab names into a host
-  badge plus a clean label, and advises =tab-bar-rename-tab= so manual
-  renames preserve the host prefix.
-- *Per-Segment Tooltips & Pointer Actions:* Each interactive segment emits
-  its own =menu-item= with scoped =:help= tooltips, independent hover
-  highlights (=tabi-segment-hover=), button-release click semantics
-  (=:on-click=, =:mouse-3=), middle-click (=:mouse-2=), and wheel handlers
-  (=:wheel-up=, =:wheel-down=).
-- *Jitter-Free Width Reservation (=:reserve=):* Toggleable indicators can
-  hold exact pixel-matched whitespace when inactive so tabs never shift
-  horizontally.
-- *Theme-Synced Underline (=tabi-underline-color=):* Draws a continuous
-  underline across all segments of the active tab and recalculates colours
-  automatically on =load-theme=.
+* Quick start
+** Captions only
 
-** Bundled Opt-in Extensions & Companion Packages
-Stateful features live in separate opt-in files at the repository root so
-unused features add zero hooks or timers:
-
-| Module / Package | Role |
-|------------------+------|
-| =tabi-dirty.el= | Bundled extension (=tabi-dirty-mode=): displays an unsaved-file indicator with fixed-width reservation, italicizes tab labels when modified buffers are hidden, jumps to the dirty buffer on =mouse-1=, and saves all modified tab buffers on =mouse-3=. |
-| =tabi-process.el= | Bundled extension (=tabi-process-mode=): displays an active-job indicator when any buffer in the tab runs a subprocess (=compile=, =eshell=, =vterm=, =eat=, async sessions), jumps to the buffer on =mouse-1=, and prompts to interrupt on =mouse-3=. |
-| =nerd-icons= | Optional: provides Nerd Font glyphs for host rules, buffer file/mode icons (=tabi-icon-from-buffer=), and custom segment icons. |
-| =tabspaces= | Optional: wires into =tabi-tab-buffers-function= so =tabi-dirty= and =tabi-process= inspect all background buffers in inactive tabs rather than only visible windows. |
-| =project.el= | Built-in: powers automatic project-root tab naming via =tabi-dynamic-name=. |
-
-* Tab Anatomy & Remote Naming
-
-** Default Layout
-By default, =tabi-format= renders three segments wrapped in outer tab
-padding:
-
-#+begin_example
-[padding-left] [icon] [icon-gap] [host-badge] [badge-gap] [label] [padding-right]
-#+end_example
-
-Appending =tabi-process-segment= and =tabi-dirty-segment= extends the right
-side seamlessly:
-
-#+begin_example
-... [label] [process-icon] [process-edge] [dirty-slot] [dirty-edge] [padding-right]
-#+end_example
-
-** Remote Host Encoding
-Because =tab-bar= stores only a single string per tab, =tabi= encodes TRAMP
-host context in the stored tab name:
-
-: remote:<host>:<label>
-
-- =tabi-name-from-buffer= and =tabi-dynamic-name= generate this format
-  automatically when =default-directory= is remote.
-- =tabi-segment-badge= and =tabi-segment-label= split =<host>= and =<label>=
-  at render time.
-- =tab-rename= (=tab-bar-rename-tab=) keeps the =remote:<host>:= prefix
-  intact automatically.
-
-* Installation
-
-** Using =package-vc-install= (Emacs 29+)
-#+begin_src emacs-lisp
-(unless (package-installed-p 'tabi)
-  (package-vc-install "https://github.com/mabagar/tabi"))
-#+end_src
-
-** Using Elpaca
-#+begin_src emacs-lisp
-(use-package tabi
-  :ensure (:host github :repo "mabagar/tabi")
-  :demand t
-  :config
-  (tabi-mode 1))
-#+end_src
-
-** Local Checkout
-#+begin_src emacs-lisp
-(use-package tabi
-  :ensure nil
-  :load-path "/path/to/tabi"
-  :demand t
-  :config
-  (tabi-mode 1))
-#+end_src
-
-* Writing Custom Segments
-
-Every entry in =tabi-format= is a plain function =(fn ctx)= (or a literal
-string/number spacer) receiving a pre-parsed context plist:
+For a local checkout, put the directory containing =tabi.el= on your load path. Adjust the path below to match your installation.
 
 #+begin_src emacs-lisp
-(:tab TAB           ; raw tab alist entry
- :index I           ; 1-based tab index
- :active ACTIVE-P   ; non-nil when TAB is current-tab
- :host HOST         ; extracted TRAMP host string, or nil
- :label LABEL       ; visible tab label
- :name RAW-NAME)    ; raw stored tab name
+(add-to-list 'load-path (expand-file-name "~/scratch/tabi"))
+(require 'tabi)
+(tab-bar-mode 1)
+(tabi-mode 1)
 #+end_src
 
-** Return Value Contract
-A segment function returns one of three shapes:
+This gives you a local or remote icon, a host badge when the stored name supplies one, the tab label, and a theme-aware active underline. =tabi-mode= does not turn the native tab bar on or off for you.
 
-1. =nil= — Segment is omitted and its trailing =:gap= collapses cleanly.
-2. ="string"= — Rendered directly with the active tab's underline.
-3. *Segment plist* — Full layout, visual, and pointer control:
+** Add a clickable dirty indicator
+
+Add this after the captions-only setup:
 
 #+begin_src emacs-lisp
-(list :text       STR          ; rendered string (mutually exclusive with :reserve)
-      :reserve    STR          ; render pixel-matched whitespace equal to STR's width
-      :gap        1.0          ; trailing space in character widths (collapsed if nil)
-      :dim        t            ; fade foreground toward background on inactive tabs
-      :help       STR-OR-FN    ; segment-specific tooltip on hover
-      :mouse-face FACE         ; hover face (defaults to `tabi-segment-hover')
-      :on-click   #'FN         ; mouse-1 release handler -> (FN ctx)
-      :mouse-2    #'FN         ; middle-click handler -> (FN ctx)
-      :mouse-3    #'FN         ; right-click release handler -> (FN ctx)
-      :wheel-up   #'FN         ; scroll-up handler -> (FN ctx)
-      :wheel-down #'FN)        ; scroll-down handler -> (FN ctx)
+(require 'tabi-dirty)
+(require 'tabi-pointer)
+(setq tabi-format '(tabi-segment-icon
+                    tabi-segment-badge
+                    tabi-segment-label
+                    tabi-dirty-segment))
+(tabi-dirty-mode 1)
+(tabi-pointer-mode 1)
 #+end_src
 
-** Public Helper API for Extensions
+Edit a file without saving: =●= appears on tabs displaying that file. Hover over the dot to see the modified buffer names. Pressing the dot does nothing yet; releasing on it focuses the first displayed modified file in that tab. It does /not/ save the file. The dot follows Emacs's buffer-modified flag, not a comparison with the file on disk.
 
-| Function / Hook | Purpose |
-|-----------------+---------|
-| =(tabi-buffers ctx)= | Return all buffers belonging to =ctx='s tab (via =tabi-tab-buffers-function=). |
-| =(tabi-select-tab ctx)= | Switch focus to =ctx='s tab. |
-| =(tabi-redraw)= | Force an immediate =tab-bar= redraw. |
-| =(tabi-schedule-redraw &optional delay)= | Coalesce rapid state updates onto a short timer (default =0.05s=). |
-| =tabi-label-face-functions= | Abnormal hook called with =(ctx)= by =tabi-segment-label= to style the label text. |
+The three choices are independent:
 
-** Minimal Example: Window-Count Badge
-#+begin_src emacs-lisp
-(defun my/tabi-segment-windows (ctx)
-  "Show window count when a tab has split windows; wheel cycles history."
-  (let* ((tab (plist-get ctx :tab))
-         (count (if (plist-get ctx :active)
-                    (length (window-list nil 'no-minibuf))
-                  (when-let* ((ws (alist-get 'ws tab)))
-                    (length (window-state-windows ws))))))
-    (when (and count (> count 1))
-      (list :text (propertize (format "[%d]" count) 'face 'shadow)
-            :gap 1.0
-            :help (format "%d windows\nwheel: Tab history back/forward" count)
-            :wheel-up (lambda (c) (tabi-select-tab c) (tab-bar-history-back))
-            :wheel-down (lambda (c) (tabi-select-tab c) (tab-bar-history-forward))))))
+- =tabi-format= decides /where/ the dot appears. Enabling the extension does not insert or move it.
+- =tabi-dirty-mode= decides /whether/ the indicator is shown. With pointer mode off, it still works as a passive indicator.
+- =tabi-pointer-mode= adds scoped interaction. Clicking the label or gap is still a native tab click. Right-clicking the dot leaves the tab's native menu available.
 
-(add-to-list 'tabi-format #'my/tabi-segment-windows t)
-#+end_src
+* Try a look without changing the layout
 
-* Customization Reference
+For an easy side-by-side comparison, open two tabs. Leave one local and temporarily name the other =remote:atlas:src= with =M-x tab-bar-rename-tab=. You can now compare local versus remote and active versus inactive without opening a remote file. Run this experiment in a fresh session if you already have customized faces.
 
-All options and faces are grouped under =M-x customize-group RET tabi=.
+Evaluate each recipe in =_scratch_= with point just after the closing parenthesis and =C-x C-e=. Use the reset block between recipes. None of these examples changes =tabi-format= or saves settings to your init file.
 
-** Core Options (=tabi.el=)
-
-| Variable | Default | Description |
-|----------+---------+-------------|
-| =tabi-format= | =(tabi-segment-icon tabi-segment-badge tabi-segment-label)= | Ordered list of segment functions or literal spacers. |
-| =tabi-label-face-functions= | =nil= | Abnormal hook =(CTX)= returning extra faces for =tabi-segment-label=. |
-| =tabi-icon-function= | =#'tabi-icon-from-rules= | Function =(TAB HOST)= returning an icon or =(ICON . COLOR)=, or =nil=. |
-| =tabi-icons= | =((local . (tabi-icon-home . nil)) (remote . (tabi-icon-remote . nil)))= | Alist mapping =local=, =remote=, or host regexps to =(ICON . COLOR)=. |
-| =tabi-icon-dim= | =0.5= | Fraction (=0.0= to =1.0=) to fade dimmed inactive segments toward background. |
-| =tabi-underline-color= | ="#D333AD"= | Active underline colour: hex string, face symbol, or =nil=. |
-| =tabi-padding-left= | =0= | Spaces before tab content (floats allowed). |
-| =tabi-padding-right= | =2= | Spaces after tab content (floats allowed). |
-| =tabi-icon-gap= | =2.25= | Spaces after the icon segment. |
-| =tabi-badge-gap= | =2.0= | Spaces after the remote host badge segment. |
-| =tabi-tab-buffers-function= | =#'tabi-default-tab-buffers= | Function =(TAB INDEX)= returning buffers belonging to =TAB=. |
-| =tabi-style-stock-faces= | =t= | Strip boxes and overlines from stock =tab-bar= faces. |
-
-** Core Faces (=tabi.el=)
-
-| Face | Purpose |
-|------+---------|
-| =tabi-active= | Active tab base face (inherits =tab-bar-tab=). |
-| =tabi-inactive= | Inactive tab base face (inherits =tab-bar-tab-inactive=). |
-| =tabi-hover= | Pointer hover highlight on non-interactive tab areas. |
-| =tabi-segment-hover= | Pointer hover highlight on interactive segments. |
-| =tabi-icon= | Base icon face. |
-| =tabi-badge= | Remote host badge face (defaults to =:height 0.6=). |
-
-** Extension Options & Faces (=tabi-dirty.el= & =tabi-process.el=)
-
-| Variable / Face | Default | Description |
-|-----------------+---------+-------------|
-| =tabi-dirty-string= | ="●"= | Unsaved-changes indicator string (supports =nerd-icons=). |
-| =tabi-dirty-edge= | =1.0= | Spaces after the dirty indicator slot. |
-| =tabi-dirty-reserve= | =t= | Reserve pixel width on clean tabs to prevent horizontal jitter. |
-| =tabi-dirty-label= (face) | italic =warning= | Applied to tab label when all modified files in that tab are hidden. |
-| =tabi-dirty= (face) | =tabi-dirty-label= (=:height 0.8=) | Unsaved-changes indicator face. |
-| =tabi-process-string= | ="⚙"= | Active-process indicator string (supports =nerd-icons=). |
-| =tabi-process-edge= | =1.0= | Spaces after the process indicator slot. |
-| =tabi-process-reserve= | =nil= | Reserve pixel width on idle tabs. |
-| =tabi-process-dim= | =t= | Fade process indicator on inactive tabs. |
-| =tabi-process-statuses= | =(run open listen)= | Process statuses considered active. |
-| =tabi-process-ignore-regexp= | =nil= | Optional regexp of process names to ignore. |
-| =tabi-process-poll-interval= | =1.0= | Seconds between status checks for exited processes (=nil= disables). |
-| =tabi-process= (face) | =font-lock-constant-face= (=:height 0.9=) | Running-process indicator face. |
-
-* Configuration Examples
-
-** 1. Minimal Out-of-the-Box Config
-Pure core =tabi= with built-in defaults (works identically in vanilla Emacs
-or alongside =nerd-icons=):
+** 1. Quiet: a readable label and a subdued icon
 
 #+begin_src emacs-lisp
-(use-package tab-bar
-  :ensure nil
-  :custom
-  (tab-bar-show 1)
-  (tab-bar-close-button-show nil)
-  (tab-bar-tab-name-function #'tabi-name-from-buffer)
-  :config
-  (tab-bar-mode 1))
-
-(use-package tabi
-  :ensure nil
-  :load-path "/path/to/tabi"
-  :demand t
-  :config
-  (tabi-mode 1))
+(progn
+  (setq tabi-icon-function #'tabi-icon-unicode
+        tabi-icon-dim 0.65)
+  (set-face-attribute 'tabi-icon nil :inherit 'shadow)
+  (set-face-attribute 'tabi-badge nil :inherit 'shadow)
+  (force-mode-line-update t))
 #+end_src
 
-** 2. Styled Out-of-the-Box Config with Extensions (No Custom Functions)
-Adds theme-adaptive host icon colours, =tabi-dirty=, and =tabi-process=
-using only =defcustom= and =defface= settings:
+Look at the inactive tab: its icon should recede while the file or project name stays readable. =tabi-icon-dim= affects only the inactive icon, not the badge, label, or dirty dot. Set it to =0= to compare the original color. Dimming is skipped on text terminals.
+
+** 2. Host accent: let the theme color the host
 
 #+begin_src emacs-lisp
-(use-package tabi
-  :ensure nil
-  :load-path "/path/to/tabi"
-  :demand t
-  :after nerd-icons
-  :custom
-  (tabi-icon-function #'tabi-icon-from-rules)
-  (tabi-icons
-   '((local           . (tabi-icon-home   . font-lock-function-name-face))
-     ("\\`prod-.*\\'" . (tabi-icon-remote . error))
-     ("\\`staging\\'" . (tabi-icon-remote . warning))
-     (remote          . (tabi-icon-remote . font-lock-constant-face))))
-  (tabi-icon-dim 0.45)
-  (tabi-underline-color 'font-lock-keyword-face)
-  (tabi-padding-left 0.75)
-  (tabi-padding-right 1.75)
-  (tabi-icon-gap 1.5)
-  (tabi-badge-gap 1.25)
-  :custom-face
-  (tabi-icon  ((t (:height 1.05))))
-  (tabi-badge ((t (:height 0.72 :weight semi-bold :inherit shadow))))
-  :config
-  (tabi-mode 1))
-
-(use-package tabi-process
-  :ensure nil
-  :load-path "/path/to/tabi"
-  :after (tabi nerd-icons)
-  :custom
-  (tabi-process-string (nerd-icons-codicon "nf-cod-gear"))
-  :config
-  (tabi-process-mode 1))
-
-(use-package tabi-dirty
-  :ensure nil
-  :load-path "/path/to/tabi"
-  :after (tabi nerd-icons)
-  :custom
-  (tabi-dirty-string (nerd-icons-faicon "nf-fa-floppy_disk"))
-  :config
-  (tabi-dirty-mode 1))
+(progn
+  (set-face-attribute 'tabi-badge nil
+                      :inherit 'font-lock-constant-face :weight 'bold)
+  (force-mode-line-update t))
 #+end_src
 
-** 3. Advanced Config (Dynamic Icon Functions & =tabspaces= Integration)
-Combines context-aware local icons (Git repo vs. laptop), machine-specific
-remote silhouettes, automatic TRAMP buffer-switch redraws, and full
-background buffer tracking via =tabspaces=:
+In =⇄ atlas src=, only =atlas= gets the accent. Try switching between a light and a dark theme: the badge inherits a semantic theme face rather than a fixed blue. The active underline is separate; it follows the active tab foreground rather than changing color under each glyph.
+
+** 3. Glyph-led: distinguish local and remote tabs by shape
 
 #+begin_src emacs-lisp
-(defun my/tab-buffers (tab i)
-  "Return all buffers in TAB (1-based index I) when `tabspaces-mode' is active."
-  (if (and (bound-and-true-p tabspaces-mode)
-           (fboundp 'tabspaces--buffer-list))
-      (tabspaces--buffer-list nil (1- i))
-    (tabi-default-tab-buffers tab i)))
-
-(use-package tabi
-  :ensure nil
-  :load-path "/path/to/tabi"
-  :demand t
-  :after nerd-icons
-  :init
-  (defun my/tabi-icon-local (tab)
-    "Show a repo icon when TAB's buffer is inside a project, else a laptop."
-    (let* ((buf (if (eq (car tab) 'current-tab)
-                    (window-buffer (selected-window))
-                  (let ((m (alist-get 'wc-point tab)))
-                    (and (markerp m) (marker-buffer m)))))
-           (dir (and (buffer-live-p buf)
-                     (buffer-local-value 'default-directory buf))))
-      (if (and dir (project-current nil dir))
-          (nerd-icons-octicon "nf-oct-repo")
-        (nerd-icons-mdicon "nf-md-laptop"))))
-
-  (defun my/tabi-icon-cluster (_tab)
-    "Server glyph for HPC / compute nodes."
-    (nerd-icons-faicon "nf-fa-server"))
-
-  (defun my/tabi-icon-remote-host (_tab)
-    "Remote connection glyph for general SSH hosts."
-    (nerd-icons-codicon "nf-cod-vm_connect"))
-
-  :custom
-  (tabi-tab-buffers-function #'my/tab-buffers)
-  (tabi-icon-function #'tabi-icon-from-rules)
-  (tabi-icons
-   '((local                            . (my/tabi-icon-local       . font-lock-function-name-face))
-     ("\\`\\(harambe\\|jean-zay\\)\\'" . (my/tabi-icon-cluster     . font-lock-keyword-face))
-     ("\\`charon\\'"                   . (my/tabi-icon-remote-host . success))
-     (remote                           . (my/tabi-icon-remote-host . font-lock-constant-face))))
-  (tabi-icon-dim 0.45)
-  (tabi-underline-color 'font-lock-keyword-face)
-  (tabi-padding-left 0.75)
-  (tabi-padding-right 1.75)
-  (tabi-icon-gap 1.5)
-  (tabi-badge-gap 1.25)
-  :custom-face
-  (tabi-icon  ((t (:height 1.05))))
-  (tabi-badge ((t (:height 0.72 :weight semi-bold :inherit shadow))))
-  :config
-  (add-hook 'window-buffer-change-functions (lambda (&rest _) (tabi-redraw)))
-  (tabi-mode 1))
-
-(use-package tabi-process
-  :ensure nil
-  :load-path "/path/to/tabi"
-  :after (tabi nerd-icons)
-  :custom
-  (tabi-process-string (nerd-icons-codicon "nf-cod-gear"))
-  :config
-  (tabi-process-mode 1))
-
-(use-package tabi-dirty
-  :ensure nil
-  :load-path "/path/to/tabi"
-  :after (tabi nerd-icons)
-  :custom
-  (tabi-dirty-string (nerd-icons-faicon "nf-fa-floppy_disk"))
-  :config
-  (tabi-dirty-mode 1))
+(progn
+  (setq tabi-icon-function
+        (lambda (ctx)
+          (if (plist-get ctx :host)
+              (propertize "↗" 'face 'font-lock-keyword-face)
+            (propertize "◇" 'face 'success)))
+        tabi-icon-dim 0.25)
+  (force-mode-line-update t))
 #+end_src
+
+Only the icon changes. A provider can return an ordinary string, a propertized glyph, or =nil=. Its explicit face attributes take priority over the fallback =tabi-icon= face. Inactive dimming is applied afterward. For a text-only comparison, set =tabi-icon-function= to =nil=: the icon and its gap both disappear.
+
+** Reset the experiment
+
+In the fresh session used for these examples, restore the defaults and remove only the face attributes the recipes set:
+
+#+begin_src emacs-lisp
+(progn
+  (setq tabi-icon-function #'tabi-icon-unicode
+        tabi-icon-dim 0.4)
+  (set-face-attribute 'tabi-icon nil :inherit 'unspecified)
+  (set-face-attribute 'tabi-badge nil :inherit 'unspecified :weight 'unspecified)
+  (force-mode-line-update t))
+#+end_src
+
+To keep a look, copy the chosen settings into your init file after =(require 'tabi)=. For a visual editor instead, use =M-x customize-face RET tabi-badge RET=; choose _Apply_ to preview or _Apply and Save_ to persist it.
+
+*** Naming is separate from styling
+
+To name automatically named local tabs after their project, with a buffer-name fallback:
+
+#+begin_src emacs-lisp
+(setq tab-bar-tab-name-function #'tabi-name-local-project)
+#+end_src
+
+This provider skips project discovery on remote directories. It is separate from the caption renderer, which /decodes/ a stored =remote:HOST:LABEL= name. Choosing a blue badge does not change the stored name, and choosing project names does not change the badge face.
+
+*** Writing a segment
+
+Each entry in =tabi-format= is an ordinary function of one argument, =ctx=. There is no registration step. Moving a function in the list moves its text, tooltip, and action together.
+
+This marker appears only on a remote-named tab. Hovering names the host; clicking reports it without selecting the tab or opening a connection:
+
+#+begin_src emacs-lisp
+(defun my-tabi-host-marker (ctx)
+  "Return a host marker when CTX describes a remote-named tab."
+  (when-let* ((host (plist-get ctx :host)))
+    (list :text "@" :gap 1
+          :help (format "Remote host: %s" host)
+          :mouse-face 'highlight
+          :on-click (lambda (target)
+                      (message "Host: %s" (plist-get target :host))))))
+
+;; Replace just the badge; preserve the order of the other segments.
+(setq tabi-format
+      (mapcar (lambda (fn) (if (eq fn 'tabi-segment-badge)
+                               #'my-tabi-host-marker
+                             fn))
+              tabi-format))
+(force-mode-line-update t)
+#+end_src
+
+To restore the built-in badge, replace =my-tabi-host-marker= with =tabi-segment-badge= in your layout. The action receives its /own/ target context; it does not depend on the =host= captured while formatting the tooltip.
+
+** Return values and interaction
+
+Return =nil= to omit a segment, a string for passive text, or a plist for text with spacing or interaction. An empty string contributes neither content nor spacing. A string may carry face properties.
+
+| Key | Meaning |
+|---------------+---------|
+| =:text= | String to display. Required for a visible plist segment. |
+| =:gap= | Nonnegative integer number of spaces after this segment, only when another visible segment follows. The gap is not part of the action target. |
+| =:help= | Tooltip string for the segment body. Help alone claims no mouse button. |
+| =:mouse-face= | Hover face for the interactive body, for example =highlight=. |
+| =:on-click= | Function of one argument: the target context at dispatch time. A matching left-button release runs it; pressing alone or dragging must not. |
+
+=tabi-mode= renders the caption. =tabi-pointer-mode= adds scoped interaction on graphical tabs. With pointer mode off, the text still renders and clicking it behaves like clicking ordinary tab content. Actions may be declared on active or inactive tabs. There are no custom middle-click, right-click, or wheel actions in this interface.
+
+** Context and lifetime
+
+| Key | Meaning |
+|----------+---------|
+| =:frame= | Frame that owns the rendered tab. |
+| =:index= | Current 1-based position, /not/ a persistent tab identifier. |
+| =:active= | Non-nil for the selected tab in that frame. |
+| =:name= | Tab name supplied to the renderer. |
+| =:label= | Display label, without a decoded host prefix. |
+| =:host= | Decoded host, or =nil=. |
+
+Treat =ctx= as read-only and short-lived. Providers run during rendering: keep them fast and free of side effects. Do not select a tab, visit a file, or perform remote I/O. Put user-triggered work in the action and use its argument. Check any external state again before acting: a file can become clean after its dirty dot was drawn.
+
+Use =(tabi-visible-buffers ctx)= for the live buffers displayed in a tab's current or saved window layout. This is not a workspace membership query. =tabi-dirty.el= demonstrates the boundary: the extension decides /which window/ to focus; the pointer adapter decides /whether the gesture was a click/.
+
+* Source and tests
+
+** =tabi.el= — public segment pipeline, caption styling, and naming helpers.
+** =tabi-pointer.el= — optional graphical pointer backend shared by interactive segments.
+** =tabi-dirty.el= — optional modified-file indicator. It installs no mouse bindings and does not change the user's segment order.
+
+Run the regression suite from the checkout directory:
+
+#+begin_src sh
+emacs -Q --batch -L . \
+      -l ./tabi.el -l ./tabi-dirty.el -l ./tabi-pointer.el \
+      -l ./tabi-tests.el -l ./tabi-pointer-tests.el -l ./tabi-dirty-tests.el \
+      -f ert-run-tests-batch-and-exit
+#+end_src
+
+Batch tests do not exercise physical pointer input. For a graphical smoke test, display a modified file and a clean file in two windows of tab A. Focus the clean window, switch to tab B, then click A's dot. A should open with the modified window focused. Repeat with pointer mode off: the dot should remain visible, but clicking it should restore A's previously focused clean window.
