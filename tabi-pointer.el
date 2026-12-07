@@ -89,15 +89,15 @@ INDEX is the render-time 1-based position."
        (functionp (plist-get spec :on-click))))
 
 (defun tabi-pointer--wrapped-provider (provider slot)
-  "Return PROVIDER marking its body with pointer metadata at SLOT."
+  "Return PROVIDER marking its visible body with pointer metadata at SLOT."
   (lambda (ctx)
     (let ((spec (tabi--entry-value provider ctx)))
-      (if (not (and (consp spec)
-                    (proper-list-p spec)
+      (if (not (and (consp spec) (proper-list-p spec)
                     (stringp (plist-get spec :text))
                     (> (length (plist-get spec :text)) 0)
                     (or (tabi-pointer--clickable-p spec)
-                        (stringp (plist-get spec :help)))) )
+                        (stringp (plist-get spec :help))
+                        (plist-get spec :mouse-face))))
           spec
         (let ((body (copy-sequence (plist-get spec :text))))
           (put-text-property 0 (length body) 'tabi-pointer--part
@@ -183,10 +183,13 @@ INDEX is the render-time 1-based position."
       (funcall original tab index)
     (let* ((frame (selected-frame))
            (slot 0)
+           (tabi--entry-origins nil)
            (tabi-format
-            (mapcar (lambda (fn)
-                      (prog1 (tabi-pointer--wrapped-provider fn slot)
-                        (setq slot (1+ slot))))
+            (mapcar (lambda (entry)
+                      (let ((wrapper (tabi-pointer--wrapped-provider entry slot)))
+                        (push (cons wrapper entry) tabi--entry-origins)
+                        (setq slot (1+ slot))
+                        wrapper))
                     tabi-format))
            (items (funcall original tab index))
            (key (if (eq (car-safe tab) 'current-tab)

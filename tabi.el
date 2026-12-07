@@ -4,15 +4,11 @@
 ;; Package-Requires: ((emacs "31.1"))
 
 ;;; Commentary:
-;; Rewrite milestone 1, not a drop-in replacement for 0.2. Save this entire
-;; artifact as tabi.el on a fresh branch. Do not load either old extension.
-;; Tests are embedded as commented instructions at the end so you need only
-;; one package file. Copy the marked ERT block into a separate test file.
-;;
-;; Contract for this milestone: change the displayed caption, not the stored
-;; name, number of menu items, bindings, faces, or tab-bar-mode state.
-;; Deliberately absent: pointer dispatch, pixel spacing, theme management,
-;; automatic naming, and extension modes. Don't port those before testing this.
+;; `tabi-mode' decorates native tab captions without changing stored names
+;; or enabling the tab bar.  Configure caption segments with `tabi-format'.
+;; Automatic naming is opt-in via `tab-bar-tab-name-function'; the separate
+;; `tabi-remote-names-mode' preserves an encoded host during explicit renames.
+;; Pointer actions, dirty indicators and Nerd Icons are optional extensions.
 
 ;;; Code:
 (require 'tab-bar)
@@ -28,10 +24,10 @@ is hidden.  An explicit gap overrides the provider's gap, even if zero.
 A bare function keeps its own spacing.
 
 Each function receives a temporary context plist with :frame, :index,
-:active, :name, :host and :label.  Return nil, a string, or a :text plist
-with optional integer :gap and pointer metadata.  Do not retain or mutate
-the context or perform remote I/O.  Gaps are passive spaces after visible
-bodies and are emitted only when another visible segment follows."
+:active, :tab, :name, :host and :label.  Return nil, a string, or a :text
+plist with optional integer :gap and pointer metadata.  Do not retain or
+mutate the context or perform remote I/O.  Gaps are passive spaces after
+visible bodies and are emitted only when another visible segment follows."
   :type '(repeat
           (choice
            (list :tag "Segment with custom spacing"
@@ -67,7 +63,7 @@ Fading applies to graphical frames only.  It never changes font or size."
   :group 'tabi)
 
 (defface tabi-badge '((t ()))
-  "Face for the remote host badge, excluding the gap after it."
+  "Face for a location badge, excluding the gap after it."
   :group 'tabi)
 
 (defcustom tabi-underline-color nil
@@ -97,6 +93,13 @@ have priority over `tabi-icon'.  Do not perform I/O in this function."
   (let ((copy (copy-sequence text)))
     (add-face-text-property 0 (length copy) face t copy)
     copy))
+
+(defun tabi-style-glyph (text face)
+  "Return a copy of TEXT with FACE as a fallback face.
+TEXT is a string and may contain several characters.  Keep its text
+properties and give its existing face attributes precedence over FACE.
+Do not change TEXT.  This helper adds no gap, tooltip or action."
+  (tabi--faced-copy text face))
 
 (defcustom tabi-icon-dim 0.4
   "Fraction to fade inactive icon foregrounds toward the inactive tab background.
@@ -171,8 +174,7 @@ A `:gap' override in `tabi-format' takes precedence."
       (list :text (tabi--dim-icon (tabi--faced-copy icon 'tabi-icon) ctx)
             :gap (if (plist-get ctx :host)
                      (cdr tabi-icon-gap)
-                   (car tabi-icon-gap))
-            ))))
+                   (car tabi-icon-gap))))))
 
 (defcustom tabi-badge-overrides nil
   "Badge text overrides by exact host name, or `local' for local tabs.
@@ -203,8 +205,7 @@ These overrides affect display only, never the stored tab name."
          (fade (and (not active) (numberp tabi-label-dim)
                     (> tabi-label-dim 0) (display-graphic-p frame)))
          (bg (and fade (face-background 'tab-bar-tab-inactive frame 'default))))
-    ;; Default editor color if neither the original text nor the label faces
-    ;; specify one.  Use only its foreground, not its font or background.
+    ;; Use the default foreground only below the provider and label faces.
     (when (and (> len 0)
                (stringp fallback)
                (not (member fallback '("unspecified-fg" "unspecified-bg"))))
@@ -226,8 +227,7 @@ These overrides affect display only, never the stored tab name."
     (error "Expected a nonempty host and a string label"))
   (if (not (string-search ":" host))
       (concat "remote:" host ":" label)
-    ;; Separate namespace: old hosts containing literal percent signs
-    ;; must never be decoded as if they were escaped.
+    ;; Legacy hosts containing literal percent signs must remain literal.
     (let* ((escaped (replace-regexp-in-string "%" "%25" host t t))
            (escaped (replace-regexp-in-string ":" "%3A" escaped t t)))
       (concat "remote@1:" escaped ":" label))))
@@ -247,7 +247,6 @@ encoded name cannot be distinguished from it without additional state."
             (let* ((case-fold-search nil)
                    (decoded (replace-regexp-in-string "%3A" ":" host t t))
                    (decoded (replace-regexp-in-string "%25" "%" decoded t t)))
-              ;; Reject malformed or noncanonical new-format names.
               (when (equal name (tabi--encode-name decoded label))
                 (cons decoded label)))))))))
 
@@ -278,7 +277,12 @@ encoded name cannot be distinguished from it without additional state."
                    (car (tabi--decode-name (alist-get 'name (tabi--rename-target number)))))))
     (funcall original (if host (tabi--encode-name host label) label) number)))
 
-(defvar tabi--warned (make-hash-table :test #'eq))
+(defvar tabi--warned (make-hash-table :test #'eq)
+  "Layout entries for which a rendering error has already been reported.")
+
+(defvar tabi--entry-origins nil
+  "Render-local alist mapping temporary layout wrappers to original entries.
+Used only when reporting an error; never retain mapped wrappers in `tabi--warned'.")
 
 (defun tabi-main-buffer (ctx)
   "Return the live buffer of the tab's selected window, or nil.
@@ -341,26 +345,33 @@ workspace membership query; it never visits a file or selects a tab."
    (t (error "Invalid tabi-format entry: %S" entry))))
 
 (defun tabi--piece (fn ctx)
-  "Call FN for CTX and return (TEXT . GAP), or nil."
+  "Render layout entry FN for CTX as (TEXT . GAP), or nil."
   (condition-case err
       (let* ((value (tabi--entry-value fn ctx))
-             (text (cond ((null value) nil)
-                         ((stringp value) value)
-                         ((and (proper-list-p value) (plist-member value :text))
-                          (plist-get value :text))
-                         (t (error "Expected nil, string, or :text plist"))))
+             (text (cond
+                    ((null value) nil)
+                    ((stringp value) value)
+                    ((and (proper-list-p value) (plist-member value :text))
+                     (plist-get value :text))
+                    (t (error "Expected nil, string, or :text plist"))))
              (gap (if (and (consp value) (plist-member value :gap))
-                      (plist-get value :gap) 0)))
-        (unless (or (null value) (stringp text)) (error "Invalid :text"))
-        (unless (natnump gap) (error "Invalid :gap"))
-        (when (and text (> (length text) 0)) (cons text gap)))
+                      (plist-get value :gap)
+                    0)))
+        (unless (or (null text) (stringp text))
+          (error "Invalid :text"))
+        (unless (natnump gap)
+          (error "Invalid :gap"))
+        (when (and text (> (length text) 0))
+          (cons text gap)))
     (error
-     (unless (gethash fn tabi--warned)
-       (puthash fn t tabi--warned)
-       (message "tabi: skipping segment %S: %s" fn (error-message-string err)))
+     (let ((key (or (cdr (assq fn tabi--entry-origins)) fn)))
+       (unless (gethash key tabi--warned)
+         (puthash key t tabi--warned)
+         (message "tabi: skipping segment %S: %s" key (error-message-string err))))
      nil)))
 
 (defun tabi--caption (ctx)
+  "Compose the visible segments of a caption for CTX."
   (let (chunks previous-gap)
     (dolist (fn tabi-format)
       (when-let* ((piece (tabi--piece fn ctx)))
@@ -368,7 +379,6 @@ workspace membership query; it never visits a file or selects a tab."
           (push (make-string previous-gap ?\s) chunks))
         (push (car piece) chunks)
         (setq previous-gap (cdr piece))))
-    ;; If every segment fails or is hidden, keep the tab identifiable.
     (if chunks (apply #'concat (nreverse chunks))
       (copy-sequence (plist-get ctx :label)))))
 
@@ -391,9 +401,7 @@ workspace membership query; it never visits a file or selects a tab."
   "Let NEXT format a display-only copy of TAB at INDEX."
   (let* ((ctx (tabi--context tab index))
          (caption (tabi--style-caption (tabi--caption ctx) ctx))
-
-         ;; Preserve the tab tag and other metadata. Replace the name pair,
-         ;; never its cdr in the actual frame's tab. Other pairs are read-only.
+         ;; Replace the name pair without altering the tab on the frame.
          (display-tab (cons (car tab) (cons (cons 'name caption)
                                             (assq-delete-all 'name
                                                              (copy-sequence (cdr tab)))))))
@@ -403,8 +411,6 @@ workspace membership query; it never visits a file or selects a tab."
 (define-minor-mode tabi-mode
   "Decorate native tab captions without enabling or disabling the tab bar."
   :global t :group 'tabi
-  ;; Compose on the formatter variable, not on the stock function symbol.
-  ;; remove-function removes our layer, not a later replacement formatter.
   (if tabi-mode
       (add-function :around (default-value 'tab-bar-tab-name-format-function)
                     #'tabi--format-around)
@@ -435,9 +441,9 @@ Emacs.  This provider does not change any tab-bar settings."
 ;;;###autoload
 (define-minor-mode tabi-remote-names-mode
   "Preserve encoded host identity when renaming tabs.
-Nonempty input on a remote tab is a label, including any colons. Empty
-input restores native automatic naming. Disabling removes the rename
-policy; it does not undo names explicitly saved while enabled. This mode
+Nonempty input on a remote tab is a label, including any colons.  Empty
+input restores native automatic naming.  Disabling removes the rename
+policy; it does not undo names explicitly saved while enabled.  This mode
 does not discover TRAMP hosts or install a tab name provider."
   :global t :group 'tabi
   (if tabi-remote-names-mode

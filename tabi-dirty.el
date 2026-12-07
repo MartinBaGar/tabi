@@ -12,6 +12,19 @@
 
 (declare-function tabspaces--buffer-list "ext:tabspaces" (&optional frame tabnum))
 
+(defcustom tabi-dirty-glyph "●"
+  "Text shown when a tab contains a modified file according to the dirty policy.
+Use a single glyph or a short string such as \"MOD\".  A propertized
+string keeps its own face attributes.  An empty string hides the
+indicator and its gap.  Changing this option does not change which
+buffers count as dirty or what clicking the indicator does."
+  :type 'string
+  :group 'tabi)
+
+(defface tabi-dirty-indicator '((t (:inherit warning)))
+  "Fallback face for the dirty indicator body, excluding its gap."
+  :group 'tabi)
+
 (defcustom tabi-dirty-scope 'workspace
   "Which files can mark a tab dirty.
 `workspace' includes hidden tabspaces members when available, in addition
@@ -67,7 +80,7 @@
   "Return a dirty indicator and focus action for CTX, or nil."
   (when tabi-dirty-mode
     (when-let* ((dirty (tabi-dirty--files ctx)))
-      (list :text (propertize "●" 'face 'warning)
+      (list :text (tabi-style-glyph tabi-dirty-glyph 'tabi-dirty-indicator)
             :gap 1
             :help (concat "Modified: " (mapconcat #'buffer-name dirty ", ")
                           "\nClick: focus first modified file")
