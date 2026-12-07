@@ -341,5 +341,23 @@
       (kill-buffer dirty)
       (kill-buffer clean))))
 
+(ert-deftest tabi-pointer-test-entry-gap-outside-action ()
+  (let* ((calls 0)
+         (entry (list (lambda (_)
+                        (setq calls (1+ calls))
+                        '(:text "X" :on-click ignore :help "Action" :gap 1))
+                      :gap 3))
+         (tabi-format (list (tabi-pointer--wrapped-provider entry 0)
+                            #'tabi-segment-label))
+         (caption (tabi--caption '(:label "L")))
+         (items (tabi-pointer--split-item
+                 (list 'tab-2 'menu-item caption #'ignore)
+                 '(tab (name . "L")) 2 (selected-frame))))
+    (should (= calls 1))
+    (should (equal (mapcar (lambda (item) (nth 2 item)) items) '("X" "   L")))
+    (should (tabi-pointer--fragment-key-p (caar items) t))
+    (should (equal (plist-get (nthcdr 4 (car items)) :help) "Action"))
+    (should (eq (car (cadr items)) 'tab-2))))
+
 (provide 'tabi-pointer-tests)
 ;;; tabi-pointer-tests.el ends here

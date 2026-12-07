@@ -91,7 +91,7 @@ INDEX is the render-time 1-based position."
 (defun tabi-pointer--wrapped-provider (provider slot)
   "Return PROVIDER marking its body with pointer metadata at SLOT."
   (lambda (ctx)
-    (let ((spec (funcall provider ctx)))
+    (let ((spec (tabi--entry-value provider ctx)))
       (if (not (and (consp spec)
                     (proper-list-p spec)
                     (stringp (plist-get spec :text))

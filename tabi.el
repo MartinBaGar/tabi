@@ -20,15 +20,27 @@
 (defgroup tabi nil "Composable captions for the native tab bar." :group 'tab-bar)
 
 (defcustom tabi-format '(tabi-segment-icon tabi-segment-badge tabi-segment-label)
-  "Ordered segment functions, each called with one context plist.
-CTX contains :frame, :index (1-based), :active, :name, :host and :label.
-It describes this formatting call only; do not mutate or retain it.
-Return nil, a string, or (:text STRING :gap N).  N is a nonnegative
-integer number of spaces after this segment if another segment follows.
-An empty string contributes neither content nor spacing.  Render functions
-should be fast, free of side effects, and must not perform remote I/O.
-Use `tabi-visible-buffers' to query the buffers displayed in this layout."
-  :type '(repeat function)
+  "Ordered segment providers for a tab caption.
+Each entry is a function or (FUNCTION :gap GAP).  GAP is either a
+nonnegative integer or (:local L :remote R), with both widths required.
+A tab is remote when its context has a non-nil :host, even if its badge
+is hidden.  An explicit gap overrides the provider's gap, even if zero.
+A bare function keeps its own spacing.
+
+Each function receives a temporary context plist with :frame, :index,
+:active, :name, :host and :label.  Return nil, a string, or a :text plist
+with optional integer :gap and pointer metadata.  Do not retain or mutate
+the context or perform remote I/O.  Gaps are passive spaces after visible
+bodies and are emitted only when another visible segment follows."
+  :type '(repeat
+          (choice
+           (list :tag "Segment with custom spacing"
+                 (function :tag "Provider") (const :gap)
+                 (choice (natnum :tag "Same gap on all tabs")
+                         (list :tag "Different local and remote gaps"
+                               (const :local) (natnum :tag "Local spaces")
+                               (const :remote) (natnum :tag "Remote spaces"))))
+           (function :tag "Segment with default spacing")))
   :group 'tabi)
 
 (defface tabi-icon '((t ()))
@@ -37,6 +49,21 @@ Use `tabi-visible-buffers' to query the buffers displayed in this layout."
 
 (defface tabi-label '((t ()))
   "Fallback face for the tab label, excluding the icon, badge and gaps."
+  :group 'tabi)
+
+(defface tabi-label-active '((t (:inherit tabi-label)))
+  "Face for the text of the selected tab's label."
+  :group 'tabi)
+
+(defface tabi-label-inactive '((t (:inherit tabi-label)))
+  "Face for the text of an unselected tab's label, before optional fading."
+  :group 'tabi)
+
+(defcustom tabi-label-dim nil
+  "Fraction to fade the inactive label foreground toward the tab background.
+Nil or zero disables fading.  One fades completely into the background.
+Fading applies to graphical frames only.  It never changes font or size."
+  :type '(choice (const :tag "Do not fade" nil) number)
   :group 'tabi)
 
 (defface tabi-badge '((t ()))
@@ -127,6 +154,13 @@ background.  Dimming is skipped on text terminals."
             (setq start end))))))
   text)
 
+(defcustom tabi-icon-gap '(1 . 1)
+  "Spaces after the location icon, as (LOCAL . REMOTE).
+A `:gap' override in `tabi-format' takes precedence."
+  :type '(cons (natnum :tag "Local gap")
+               (natnum :tag "Remote gap"))
+  :group 'tabi)
+
 (defun tabi-segment-icon (ctx)
   "Render the icon provided by `tabi-icon-function' for CTX."
   (when-let* ((provider tabi-icon-function)
@@ -135,7 +169,10 @@ background.  Dimming is skipped on text terminals."
       (error "Icon provider must return a string or nil, got %S" icon))
     (unless (string-empty-p icon)
       (list :text (tabi--dim-icon (tabi--faced-copy icon 'tabi-icon) ctx)
-            :gap 1))))
+            :gap (if (plist-get ctx :host)
+                     (cdr tabi-icon-gap)
+                   (car tabi-icon-gap))
+            ))))
 
 (defcustom tabi-badge-overrides nil
   "Badge text overrides by exact host name, or `local' for local tabs.
@@ -156,8 +193,32 @@ These overrides affect display only, never the stored tab name."
       (list :text (tabi--faced-copy text 'tabi-badge) :gap 1))))
 
 (defun tabi-segment-label (ctx)
-  "Return CTX's label, preserving existing faces above `tabi-label'."
-  (tabi--faced-copy (plist-get ctx :label) 'tabi-label))
+  "Return CTX's styled label, optionally fading inactive text."
+  (let* ((frame (plist-get ctx :frame))
+         (active (plist-get ctx :active))
+         (face (if active 'tabi-label-active 'tabi-label-inactive))
+         (text (tabi--faced-copy (plist-get ctx :label) face))
+         (len (length text))
+         (fallback (face-foreground 'default frame))
+         (fade (and (not active) (numberp tabi-label-dim)
+                    (> tabi-label-dim 0) (display-graphic-p frame)))
+         (bg (and fade (face-background 'tab-bar-tab-inactive frame 'default))))
+    ;; Default editor color if neither the original text nor the label faces
+    ;; specify one.  Use only its foreground, not its font or background.
+    (when (and (> len 0)
+               (stringp fallback)
+               (not (member fallback '("unspecified-fg" "unspecified-bg"))))
+      (add-face-text-property 0 len (list :foreground fallback) t text))
+    (when bg
+      (let ((i 0))
+        (while (< i len)
+          (let* ((end (next-single-property-change i 'face text len))
+                 (fg (tabi--icon-foreground (get-text-property i 'face text) frame))
+                 (mixed (tabi--icon-blend fg bg (min 1.0 tabi-label-dim) frame)))
+            (when mixed
+              (add-face-text-property i end (list :foreground mixed) nil text))
+            (setq i end)))))
+    text))
 
 (defun tabi--encode-name (host label)
   "Encode HOST and LABEL as a stored tab name without external state."
@@ -219,6 +280,23 @@ encoded name cannot be distinguished from it without additional state."
 
 (defvar tabi--warned (make-hash-table :test #'eq))
 
+(defun tabi-main-buffer (ctx)
+  "Return the live buffer of the tab's selected window, or nil.
+For an inactive tab use its saved point marker when available.  Never
+select a tab, open a file, or infer a buffer from the display label."
+  (let ((frame (plist-get ctx :frame)))
+    (when (frame-live-p frame)
+      (if (plist-get ctx :active)
+          (let* ((win (frame-selected-window frame))
+                 (origin (and (window-minibuffer-p win)
+                              (minibuffer-selected-window))))
+            (when (window-minibuffer-p win)
+              (setq win (and (window-live-p origin)
+                             (eq frame (window-frame origin)) origin)))
+            (when (window-live-p win) (window-buffer win)))
+        (let ((marker (alist-get 'wc-point (plist-get ctx :tab))))
+          (and (markerp marker) (marker-buffer marker)))))))
+
 (defun tabi-visible-buffers (ctx)
   "Return distinct live buffers displayed in the tab described by CTX.
 For the active tab, consult the context frame's non-minibuffer windows.
@@ -237,10 +315,35 @@ workspace membership query; it never visits a file or selects a tab."
         (when (and (buffer-live-p buf) (not (memq buf buffers)))
           (push buf buffers))))))
 
+(defun tabi--resolve-entry-gap (gap ctx)
+  "Return the integer width for layout override GAP in CTX."
+  (cond
+   ((natnump gap) gap)
+   ((and (eql (proper-list-p gap) 4)
+         (plist-member gap :local) (plist-member gap :remote)
+         (natnump (plist-get gap :local)) (natnump (plist-get gap :remote)))
+    (plist-get gap (if (plist-get ctx :host) :remote :local)))
+   (t (error "Invalid tabi layout gap %S: use N or (:local L :remote R) with nonnegative integers" gap))))
+
+(defun tabi--entry-value (entry ctx)
+  "Call ENTRY's provider once for CTX, applying any layout gap override."
+  (cond
+   ((functionp entry) (funcall entry ctx))
+   ((and (consp entry) (eql (proper-list-p entry) 3)
+         (functionp (car entry)) (eq (nth 1 entry) :gap))
+    (let* ((gap (tabi--resolve-entry-gap (nth 2 entry) ctx))
+           (value (funcall (car entry) ctx)))
+      (cond ((null value) nil)
+            ((stringp value) (list :text value :gap gap))
+            ((and (proper-list-p value) (plist-member value :text))
+             (plist-put (copy-sequence value) :gap gap))
+            (t (error "Expected nil, string, or :text plist")))))
+   (t (error "Invalid tabi-format entry: %S" entry))))
+
 (defun tabi--piece (fn ctx)
   "Call FN for CTX and return (TEXT . GAP), or nil."
   (condition-case err
-      (let* ((value (funcall fn ctx))
+      (let* ((value (tabi--entry-value fn ctx))
              (text (cond ((null value) nil)
                          ((stringp value) value)
                          ((and (proper-list-p value) (plist-member value :text))
@@ -341,6 +444,44 @@ does not discover TRAMP hosts or install a tab name provider."
       (unless (advice-member-p #'tabi--rename-preserving-host 'tab-bar-rename-tab)
         (advice-add 'tab-bar-rename-tab :around #'tabi--rename-preserving-host))
     (advice-remove 'tab-bar-rename-tab #'tabi--rename-preserving-host)))
+
+(defcustom tabi-name-style 'project-or-file
+  "Automatic naming policy used by `tabi-name-project-or-remote'.
+File means the selected window's buffer name, including for non-file buffers.
+Leaf means the last directory component, or / for a filesystem root.
+Project lookup is local only.  On remote tabs the host is encoded separately
+from the chosen label.  Explicit tab names are not recomputed by this option."
+  :type '(choice (const project-or-file) (const project-or-leaf)
+                 (const file) (const leaf))
+  :group 'tabi)
+
+;;;###autoload
+(defun tabi-name-project-or-remote ()
+  "Return an automatic tab name according to `tabi-name-style'."
+  (let* ((name (tab-bar-tab-name-current))
+         (buf (get-buffer name)))
+    (if (not (buffer-live-p buf)) name
+      (with-current-buffer buf
+        (let* ((dir default-directory)
+               (remote (and dir (file-remote-p dir)))
+               (host (and remote (file-remote-p dir 'host)))
+               (project-label
+                (and (memq tabi-name-style '(project-or-file project-or-leaf))
+                     dir (not remote)
+                     (progn (require 'project)
+                            (when-let* ((proj (project-current nil dir)))
+                              (project-name proj)))))
+               (label
+                (or project-label
+                    (and (memq tabi-name-style '(leaf project-or-leaf)) dir
+                         (let* ((path (if remote (file-remote-p dir 'localname) dir))
+                                (leaf (and path (file-name-nondirectory
+                                                 (directory-file-name path)))))
+                           (if (and leaf (not (string-empty-p leaf))) leaf "/")))
+                    name)))
+          (if (and host (not (string-empty-p host)))
+              (tabi--encode-name host label)
+            label))))))
 
 (provide 'tabi)
 ;;; tabi.el ends here
