@@ -137,29 +137,85 @@ background.  Dimming is skipped on text terminals."
       (list :text (tabi--dim-icon (tabi--faced-copy icon 'tabi-icon) ctx)
             :gap 1))))
 
+(defcustom tabi-badge-overrides nil
+  "Badge text overrides by exact host name, or `local' for local tabs.
+A missing entry displays the remote host name, or no badge on local tabs.
+An empty string hides the badge.  Strings may carry face properties.
+These overrides affect display only, never the stored tab name."
+  :type '(alist :key-type (choice (const :tag "Local tabs" local)
+                                  (string :tag "Exact remote host"))
+                :value-type string)
+  :group 'tabi)
+
 (defun tabi-segment-badge (ctx)
-  "Render the remote host badge for CTX, if present."
-  (when-let* ((host (plist-get ctx :host)))
-    (list :text (tabi--faced-copy host 'tabi-badge) :gap 1)))
+  "Render the badge for CTX without changing its host identity."
+  (let* ((host (plist-get ctx :host))
+         (entry (assoc (or host 'local) tabi-badge-overrides))
+         (text (if entry (cdr entry) host)))
+    (when (and (stringp text) (not (string-empty-p text)))
+      (list :text (tabi--faced-copy text 'tabi-badge) :gap 1))))
 
 (defun tabi-segment-label (ctx)
   "Return CTX's label, preserving existing faces above `tabi-label'."
   (tabi--faced-copy (plist-get ctx :label) 'tabi-label))
 
+(defun tabi--encode-name (host label)
+  "Encode HOST and LABEL as a stored tab name without external state."
+  (unless (and (stringp host) (> (length host) 0) (stringp label))
+    (error "Expected a nonempty host and a string label"))
+  (if (not (string-search ":" host))
+      (concat "remote:" host ":" label)
+    ;; Separate namespace: old hosts containing literal percent signs
+    ;; must never be decoded as if they were escaped.
+    (let* ((escaped (replace-regexp-in-string "%" "%25" host t t))
+           (escaped (replace-regexp-in-string ":" "%3A" escaped t t)))
+      (concat "remote@1:" escaped ":" label))))
+
+(defun tabi--decode-name (name)
+  "Return (HOST . LABEL) for a stored remote NAME, otherwise nil.
+Both wire prefixes are reserved.  A local name exactly equal to a valid
+encoded name cannot be distinguished from it without additional state."
+  (when (stringp name)
+    (let* ((escaped (string-prefix-p "remote@1:" name))
+           (start (cond (escaped (length "remote@1:"))
+                        ((string-prefix-p "remote:" name) (length "remote:"))))
+           (end (and start (string-search ":" name start))))
+      (when (and end (> end start))
+        (let ((host (substring name start end)) (label (substring name (1+ end))))
+          (if (not escaped) (cons host label)
+            (let* ((case-fold-search nil)
+                   (decoded (replace-regexp-in-string "%3A" ":" host t t))
+                   (decoded (replace-regexp-in-string "%25" "%" decoded t t)))
+              ;; Reject malformed or noncanonical new-format names.
+              (when (equal name (tabi--encode-name decoded label))
+                (cons decoded label)))))))))
+
 (defun tabi--context (tab index)
-  (let* ((name (alist-get 'name tab))
-         ;; Read-only compatibility with old names. Do not introduce a new
-         ;; persistent encoding in the caption commit.
-         (parts (save-match-data
-                  (when (string-match "\\`remote:\\([^:]+\\):\\(.*\\)\\'" name)
-                    (cons (match-string 1 name) (match-string 2 name))))))
-    (list :frame (selected-frame)
-          :index index
-          :active (eq (car tab) 'current-tab)
-          :tab tab
-          :name name
-          :host (car parts)
-          :label (or (cdr parts) name))))
+  "Build a rendering context for TAB at one-based INDEX."
+  (let* ((name (alist-get 'name tab)) (parts (tabi--decode-name name)))
+    (list :frame (selected-frame) :index index :active (eq (car tab) 'current-tab)
+          :tab tab :name name :host (car parts) :label (or (cdr parts) name))))
+
+(defun tabi--rename-target (number)
+  "Find the target of an Emacs 31 rename with optional NUMBER."
+  (let ((tabs (funcall tab-bar-tabs-function)))
+    (if (integerp number)
+        (nth (1- (max 1 (min number (length tabs)))) tabs)
+      (assq 'current-tab tabs))))
+
+(defun tabi--rename-arguments ()
+  "Read a label, not a stored name.  Empty input requests automatic naming."
+  (let* ((number (and current-prefix-arg (prefix-numeric-value current-prefix-arg)))
+         (name (alist-get 'name (tabi--rename-target number)))
+         (label (or (cdr (tabi--decode-name name)) name)))
+    (list (read-string (format "Tab label [%s] (empty = automatic): " label)) number)))
+
+(defun tabi--rename-preserving-host (original label &optional number)
+  "Preserve the target tab's host; delegate storage and reset to ORIGINAL."
+  (interactive (tabi--rename-arguments))
+  (let ((host (and (not (equal label ""))
+                   (car (tabi--decode-name (alist-get 'name (tabi--rename-target number)))))))
+    (funcall original (if host (tabi--encode-name host label) label) number)))
 
 (defvar tabi--warned (make-hash-table :test #'eq))
 
@@ -272,6 +328,19 @@ Emacs.  This provider does not change any tab-bar settings."
               (when-let* ((project (project-current nil default-directory)))
                 (project-name project)))))
         fallback)))
+
+;;;###autoload
+(define-minor-mode tabi-remote-names-mode
+  "Preserve encoded host identity when renaming tabs.
+Nonempty input on a remote tab is a label, including any colons. Empty
+input restores native automatic naming. Disabling removes the rename
+policy; it does not undo names explicitly saved while enabled. This mode
+does not discover TRAMP hosts or install a tab name provider."
+  :global t :group 'tabi
+  (if tabi-remote-names-mode
+      (unless (advice-member-p #'tabi--rename-preserving-host 'tab-bar-rename-tab)
+        (advice-add 'tab-bar-rename-tab :around #'tabi--rename-preserving-host))
+    (advice-remove 'tab-bar-rename-tab #'tabi--rename-preserving-host)))
 
 (provide 'tabi)
 ;;; tabi.el ends here
