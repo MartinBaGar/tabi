@@ -5,7 +5,7 @@
 ;; glyph, or put `tabi-nerd-icons-file-segment' in `tabi-format' for a file
 ;; glyph, or use both.  Loading this file does not change the layout.
 ;;
-;; Both extension faces are empty by default: Nerd Icons keeps its own
+;; All extension faces are empty by default: Nerd Icons keeps its own
 ;; colors, font family, and sizing.  Set only the attributes you want to
 ;; change.  In particular, leave :family unspecified to retain the icon font.
 ;; Styling is local to Tabi; it does not change icons elsewhere in Emacs.
@@ -16,12 +16,17 @@
 ;;   :ensure nil
 ;;   :after tabi
 ;;   :demand t
+;;   :custom
+;;   (tabi-nerd-icons-local-icon  '(nerd-icons-mdicon . "nf-md-home"))
+;;   (tabi-nerd-icons-remote-icon '(nerd-icons-codicon . "nf-cod-remote"))
 ;;   :custom-face
 ;;   (tabi-nerd-icons-location-face ((t (:height 1.10 :weight bold))))
+;;   (tabi-nerd-icons-local-face    ((t (:foreground "#88c0d0"))))
+;;   (tabi-nerd-icons-remote-face   ((t (:foreground "#ebcb8b"))))
 ;;   (tabi-nerd-icons-file-face     ((t (:height 0.90)))))
 ;;
-;; The file example keeps per-file colors. To use one color for all file
-;; icons instead, add e.g. :foreground "#82aaff" to that face. Keep the
+;; The file example keeps per-file colors.  To use one color for all file
+;; icons instead, add e.g. :foreground "#82aaff" to that face.  Keep the
 ;; existing `tabi-icon-dim' setting in your main `use-package tabi' block.
 
 ;;; Code:
@@ -31,10 +36,34 @@
 (declare-function nerd-icons-codicon "ext:nerd-icons" (icon-name &rest args))
 (declare-function nerd-icons-icon-for-file "ext:nerd-icons" (file &rest args))
 
+(defcustom tabi-nerd-icons-local-icon '(nerd-icons-mdicon . "nf-md-home")
+  "Icon specification for local tabs.
+Value can be `(NERD-ICONS-FN . \"icon-name\")', a string, or a function
+called with CTX."
+  :type '(choice (cons function string) string function)
+  :group 'tabi)
+
+(defcustom tabi-nerd-icons-remote-icon '(nerd-icons-codicon . "nf-cod-remote")
+  "Icon specification for remote tabs.
+Value can be `(NERD-ICONS-FN . \"icon-name\")', a string, or a function
+called with CTX."
+  :type '(choice (cons function string) string function)
+  :group 'tabi)
+
 (defface tabi-nerd-icons-location-face '((t ()))
-  "Face for Nerd Icons home and remote glyphs in Tabi captions.
+  "Base face for Nerd Icons home and remote glyphs in Tabi captions.
 Unspecified attributes come from the provider.  The Unicode fallback
 uses the ordinary Tabi icon styling instead."
+  :group 'tabi)
+
+(defface tabi-nerd-icons-local-face
+  '((t (:inherit tabi-nerd-icons-location-face)))
+  "Face for Nerd Icons local location glyphs in Tabi captions."
+  :group 'tabi)
+
+(defface tabi-nerd-icons-remote-face
+  '((t (:inherit tabi-nerd-icons-location-face)))
+  "Face for Nerd Icons remote location glyphs in Tabi captions."
   :group 'tabi)
 
 (defface tabi-nerd-icons-file-face '((t ()))
@@ -54,15 +83,29 @@ color.  Preserve other text properties, including display adjustments."
     (add-face-text-property 0 (length text) face nil text)
     text))
 
+(defun tabi-nerd-icons--resolve (spec ctx)
+  "Resolve icon SPEC for rendering context CTX."
+  (cond
+   ((stringp spec) spec)
+   ((functionp spec) (funcall spec ctx))
+   ((and (consp spec) (fboundp (car spec)) (stringp (cdr spec)))
+    (funcall (car spec) (cdr spec)))))
+
 ;;;###autoload
 (defun tabi-nerd-icons-location (ctx)
   "Return a home or remote icon for CTX, falling back to Unicode."
   (if (tabi-nerd-icons--available-p ctx)
-      (let ((icon (if (plist-get ctx :host)
-                      (nerd-icons-codicon "nf-cod-remote")
-                    (nerd-icons-mdicon "nf-md-home"))))
+      (let* ((remote (plist-get ctx :host))
+             (icon (tabi-nerd-icons--resolve
+                    (if remote
+                        tabi-nerd-icons-remote-icon
+                      tabi-nerd-icons-local-icon)
+                    ctx))
+             (face (if remote
+                       'tabi-nerd-icons-remote-face
+                     'tabi-nerd-icons-local-face)))
         (if (and (stringp icon) (not (string-empty-p icon)))
-            (tabi-nerd-icons--styled-copy icon 'tabi-nerd-icons-location-face)
+            (tabi-nerd-icons--styled-copy icon face)
           (tabi-icon-unicode ctx)))
     (tabi-icon-unicode ctx)))
 

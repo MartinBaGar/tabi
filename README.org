@@ -3,14 +3,14 @@
 
 Tabi changes what a tab says, not which buffers belong to it. A caption is an ordered list of /segments/. With the default layout, a local tab named =src= displays as =⌂ src=, and a tab named =remote:atlas:src= displays as =⇄ atlas src=. Rendering either caption neither renames the tab nor connects to a host.
 
-Requires Emacs 31.1 or later. Tested on Emacs 31.1 with PGTK. Core needs no icon font, workspace manager, or mouse support. The optional pointer extension targets the Emacs 31 graphical tab bar.
+Requires Emacs 31.1 or later. Tested on Emacs 31.1 with PGTK. Core needs no icon font, workspace manager, or mouse support. The optional pointer and SVG extensions target the Emacs 31 graphical tab bar.
 
-* Quick start
+- Quick start
 
 Put the checkout on your load path, then enable captions:
 
 #+begin_src emacs-lisp
-(add-to-list 'load-path (expand-file-name "~/path-to/tabi")) ; Adjust this path.
+(add-to-list 'load-path (expand-file-name "~/path-to/tabi"))
 (require 'tabi)
 (tab-bar-mode 1)
 (tabi-mode 1)
@@ -18,14 +18,14 @@ Put the checkout on your load path, then enable captions:
 
 You get a location icon, a host badge when the stored name supplies one, a label, and an underline on the active caption. Tabi does not enable the native tab bar, install a naming policy, or rewrite the theme's tab faces. To preview a remote badge without visiting a remote file, rename a disposable local tab to =remote:atlas:src=.
 
-* One configuration with all three extensions
+- One configuration with all extensions
 
-Use this /instead of/ the quick start if you want project names, remote badges, file icons, and a clickable modified-file indicator. No personal faces or provider functions are required. The checkout supplies the three Tabi extensions; install the separate =nerd-icons= library and its fonts if you want graphical file icons.
+Use this /instead of/ the quick start if you want project names, remote badges, file icons, aligned SVG location icons, and a clickable modified-file indicator. No personal faces or provider functions are required. The checkout supplies the Tabi extensions; install the separate =nerd-icons= library and its fonts if you want graphical glyphs.
 
 #+begin_src emacs-lisp
 (use-package tabi
   :ensure nil
-  :load-path "~/path-totabi"           ; Adjust to your checkout.
+  :load-path "~/path-to/tabi"          ; Adjust to your checkout.
   :demand t
   :custom
   (tabi-name-style 'project-or-file)
@@ -33,6 +33,7 @@ Use this /instead of/ the quick start if you want project names, remote badges, 
   (tabi-icon-dim 0.50)
   (tabi-label-dim 0.30)
   (tabi-underline-color 'link)
+  (tabi-underline-padding 3)
   (tabi-format '((tabi-segment-icon :gap (:local 2 :remote 0))
                  (tabi-segment-badge :gap 3)
                  (tabi-nerd-icons-file-segment :gap 3)
@@ -40,20 +41,23 @@ Use this /instead of/ the quick start if you want project names, remote badges, 
                  tabi-dirty-segment))
   :config
   (require 'tabi-nerd-icons)
+  (require 'tabi-svg)
   (require 'tabi-dirty)
   (require 'tabi-pointer)
-  (setq tab-bar-tab-name-function #'tabi-name-project-or-remote
+  (setq tab-bar-auto-width nil
+        tab-bar-tab-name-function #'tabi-name-project-or-remote
         tabi-dirty-glyph "•")           ; Default: "●". Text such as "MOD" works too.
   (tab-bar-mode 1)
   (tabi-mode 1)
   (tabi-remote-names-mode 1)
+  (tabi-svg-mode 1)
   (tabi-dirty-mode 1)
   (tabi-pointer-mode 1))
 #+end_src
 
 To keep the file icon but restore the Unicode home and remote icons, change only =tabi-icon-function= to =#'tabi-icon-unicode=. To keep the dirty dot without custom mouse actions, omit =tabi-pointer-mode=. Loading an extension never chooses its position in your layout.
 
-* Naming and remote identity
+- Naming and remote identity
 
 #+begin_src emacs-lisp
 (setq tab-bar-tab-name-function #'tabi-name-project-or-remote
@@ -74,7 +78,7 @@ The provider computes /automatic/ names. The mode preserves an existing remote t
 
 With rename preservation enabled, renaming =remote:atlas:src= to =build:logs= displays =⇄ atlas build:logs=. An empty rename returns the tab to automatic naming. Changing =tabi-name-style= does not override an explicit name. The prefixes =remote:= and =remote@1:= are reserved; let the provider encode hosts containing colons.
 
-* Layout and spacing
+- Layout and spacing
 
 Each =tabi-format= entry is a provider or =(PROVIDER :gap GAP)=. A bare provider keeps its own spacing. An explicit gap, including zero, overrides it. Use a nonnegative integer for the same width everywhere or =(:local L :remote R)= for different widths.
 
@@ -91,7 +95,7 @@ Read each gap as “spaces from this body to the *next visible body*.” The loc
 
 For a bare =tabi-segment-icon=, =tabi-icon-gap= defaults to =(1 . 1)= (local . remote). Space /between tabs/ belongs to the native =tab-bar-separator=, not to Tabi. In the native Emacs 31 tab list, the separator also appears before the first tab; widening it may widen the leading margin.
 
-* Optional extensions
+- Optional extensions
 
 ** Nerd Icons: location and file type are independent
 
@@ -100,6 +104,18 @@ For a bare =tabi-segment-icon=, =tabi-icon-gap= defaults to =(1 . 1)= (local . r
 The extension provides separate faces for its location and file glyphs. To resize just one, load =tabi-nerd-icons=, run =M-x customize-face RET=, type =tabi-nerd-icons-=, and use completion to select the location or file face. Change *Height*, leaving *Family* and *Foreground* unspecified to preserve the Nerd Font and file-type colors. No wrapper or change to =tabi-format= is needed. =tabi-icon-dim= controls fading for both kinds of glyph on inactive graphical tabs.
 
 On a terminal or without the =nerd-icons= library, the location provider falls back to Unicode and the file segment is omitted. The fallback does not detect missing font files on a graphical frame.
+
+** SVG location icons: vertical alignment and custom artwork
+
+Enable =tabi-svg-mode= to render the location icon returned by =tabi-icon-function= inside a fixed-baseline SVG slot without shifting the label, file icon, or active underline. It works with Unicode symbols, Nerd Font glyphs, or trusted local SVG files, and falls back to plain text on terminals, without SVG support, or when =tab-bar-auto-width= is enabled.
+
+- =tabi-svg-size= (default =14=): exact glyph or artwork size in pixels (=0= disables SVG rendering).
+- =tabi-svg-width= (default =nil=): horizontal slot width in pixels (=nil= matches =tabi-svg-size= with no side padding; larger values center the icon inside a wider slot).
+- =tabi-svg-height= (default =nil=): vertical slot height in pixels (=nil= uses =(max 22 tabi-svg-size)=).
+- =tabi-svg-align= (default ='center=): vertical alignment inside the slot (=top=, =center=, or =bottom=). Cycle interactively with =M-x tabi-svg-cycle-align=.
+- =tabi-svg-family= (default =nil=): override font family instead of inheriting from the icon or tab face.
+
+To replace only the local or remote icon with a local SVG file, call =(tabi-svg-load-art 'home "~/Pictures/home.svg")= (or ='remote=). Imported artwork fades by opacity on inactive tabs via =tabi-icon-dim=; =(tabi-svg-clear-art 'home)= restores the configured glyph provider.
 
 ** Dirty indicator: find an unsaved file again
 
@@ -117,7 +133,7 @@ Enable =tabi-pointer-mode= for scoped tooltips, hover faces, and left-click acti
 
 With pointer mode off, the indicator still renders and clicking it behaves like an ordinary tab click. The stock home icon, file glyph, badge, and label do not have separate actions. A custom segment can request a hover face or tooltip without claiming a click.
 
-* Appearance cookbook
+- Appearance cookbook
 
 Load the relevant extension before customizing its faces. Use =M-x customize-group RET tabi RET= for package settings or =M-x customize-face= for one face. The following recipes are independent. In an existing =use-package= declaration, add the entries to its existing keyword rather than declaring the package a second time.
 
@@ -138,12 +154,30 @@ The example below shows face entries for the =:custom-face= section of your =use
 =tabi-icon= is the fallback for location icons, not a master face for all glyphs. =tabi-label= supplies shared typography; =tabi-label-active= and =tabi-label-inactive= inherit it. No font family is forced by default. A float height is relative; =1.10= scales up by ten percent. An integer such as =130= means 13 points. For a specific proportional font and size, use =:family "Montserrat" :height 130= on the label, not on the Nerd Icons faces. Weight and slant depend on what the font can display.
 
 #+begin_src emacs-lisp
-(setq tabi-icon-dim 0.4            ; Default; 0 or nil disables icon fade.
-      tabi-label-dim 0.25          ; Default nil; inactive label only.
-      tabi-underline-color 'link)  ; Or a color string such as "#D333AD".
+(setopt tabi-icon-dim 0.4            ; Default; 0 or nil disables icon fade.
+        tabi-label-dim 0.25          ; Default nil; inactive label only.
+        tabi-underline-color 'link   ; Or a color string such as "#D333AD".
+        tabi-underline-padding 3)    ; Vertical px separating segments from the underline.
 #+end_src
 
-Dimming blends the foreground toward the inactive tab background on graphical frames. An explicit inactive label color supplies a starting color for the fade. Without an explicit label color, the editor's default foreground is the fallback. The active underline is independent: =nil= uses the native active-tab foreground, not “underline off.” There is no layout option for underline thickness or an independent vertical offset; raising caption text can also move its underline.
+Dimming blends the foreground toward the inactive tab background on graphical frames. An explicit inactive label color supplies a starting color for the fade. Without an explicit label color, the editor's default foreground is the fallback. The active underline is independent: =nil= for =tabi-underline-color= uses the native active-tab foreground, not “underline off.” =tabi-underline-padding= (default =3=) adds vertical padding =(:line-width (1 . N))= on =tab-bar= so the low =:position t= underline clears all tab segments without PGTK clipping; set it to =nil= or =0= to leave native faces untouched and use standard baseline underline placement.
+
+** SVG location icons: independent size and vertical alignment
+
+#+begin_src emacs-lisp
+(use-package tabi-svg
+  :ensure nil
+  :after tabi
+  :demand t
+  :custom
+  (tabi-svg-size 14)           ; Exact glyph or artwork size in px.
+  (tabi-svg-width nil)         ; nil = match size, or e.g. 20 for side padding.
+  (tabi-svg-height nil)        ; nil = (max 22 tabi-svg-size).
+  (tabi-svg-align 'center)     ; top, center, or bottom.
+  :config
+  (setq tab-bar-auto-width nil)
+  (tabi-svg-mode 1))
+#+end_src
 
 ** Host badges: aliases are not identities
 
@@ -183,7 +217,7 @@ For a theme-aware color, size, weight, and slant as well, use this declaration /
 
 This changes only Tabi's indicator, not the global =warning= face. To use a fixed color, add a =:foreground= such as ="#FF8A65"= to the face. If a large dot looks too low, try a naturally smaller glyph at normal height before changing the baseline. The body face styles the indicator at rest; a segment's =:mouse-face= describes its hover appearance.
 
-* Writing a segment or extension
+- Writing a segment or extension
 
 A segment is a function of one argument, =ctx=. No registry or installation hook is required. Return =nil= or an empty string to omit it, a string for passive text, or a plist for text with spacing or interaction. Strings may carry face properties.
 
@@ -214,18 +248,20 @@ Use =(tabi-main-buffer ctx)= for the tab's selected live buffer, if known, and =
 
 For a reusable extension, follow the dirty indicator's convention: declare a glyph option and named face in the extension if users may want to replace a fixed symbol. Apply styling to a copy of the glyph, preserving a provider-supplied font. Keep help and action on the segment so a change of glyph does not change behavior. Load-time code should not insert the segment into =tabi-format=; the user chooses placement.
 
-* Troubleshooting
+- Troubleshooting
 
 - *The badge disappeared.* Check the stored name and =tabi-badge-overrides=. A hidden badge differs from a missing host. On an explicitly named tab, an empty rename restores automatic naming.
 - *The strip is grey but the label looks right.* Inspect the native =tab-bar= face. Strip colors and inter-tab separators are not controlled by =tabi-label= or =tabi-underline-color=.
+- *SVG location icons fall back to text, or the active underline disappears.* Ensure =(setq tab-bar-auto-width nil)= is set on a graphical frame with SVG support, or =tabi-svg-mode= returns plain text. If the active underline clips on PGTK, keep =tabi-underline-padding= at =3= (or higher), or set it to =nil= for standard baseline underline placement.
 - *The caption looks larger in Org than in scratch.* Use a fixed tab name and the same buffer, then toggle =variable-pitch-mode=. Compare with =tabi-mode= off. If native tabs also change, reproduce with =emacs -Q= before changing Tabi. If only a full Tabi caption changes, try a label-only layout to distinguish label size from a tall icon or the surrounding spaces.
 - *A glyph is missing or looks faded.* Check whether it is the location or file glyph, whether its font is installed, and whether the tab is inactive. Temporarily set =tabi-icon-dim= and =tabi-label-dim= to =nil= to separate face colors from fading. Restore the original values after testing.
 - *I want the defaults back.* Use Customize to revert saved face overrides, set =tabi-icon-function= to =#'tabi-icon-unicode= and restore the quick-start layout: =(setq tabi-format '(tabi-segment-icon tabi-segment-badge tabi-segment-label))=. After a live edit, evaluate =(force-mode-line-update t)= to request a redraw.
 
-* Source and tests
+- Source and tests
 
-- =tabi.el= — caption layout, styling, naming providers, and opt-in rename preservation.
+- =tabi.el= — caption layout, styling, underline padding, naming providers, and opt-in rename preservation.
 - =tabi-nerd-icons.el= — optional location glyphs and file-type segment.
+- =tabi-svg.el= — optional aligned SVG renderer and custom artwork loader for the location icon.
 - =tabi-dirty.el= — optional modified-file indicator and focus action.
 - =tabi-pointer.el= — optional graphical adapter for hover, help, and left-click actions.
 
@@ -242,5 +278,6 @@ Batch tests do not exercise installed fonts or physical mouse input. For a graph
 
 1. Open a local Python file and rename its tab. With both Nerd Icons options enabled, the location and file glyphs should remain distinct and fade when inactive. Switch to Dired: the home glyph should remain without the file glyph.
 2. Rename an automatically named remote tab with rename preservation enabled. Its host badge and remote spacing should survive.
-3. With tabspaces membership available, modify a file and replace it in the window with a clean buffer in the same workspace. The indicator should remain. Click it to return to the file, then save. It should clear if nothing else in that workspace is dirty.
-4. Change =tabi-dirty-glyph= to ="MOD"=. Its tooltip and action should still belong to the body, not the adjacent gap. Disable pointer mode: the indicator should remain visible but have only native tab-click behavior.
+3. With =tabi-svg-mode= enabled and =tab-bar-auto-width= set to =nil=, run =M-x tabi-svg-cycle-align= and change =tabi-svg-size= (for example =14= to =24=). The location icon should align cleanly without clipping or hiding the active underline.
+4. With tabspaces membership available, modify a file and replace it in the window with a clean buffer in the same workspace. The indicator should remain. Click it to return to the file, then save. It should clear if nothing else in that workspace is dirty.
+5. Change =tabi-dirty-glyph= to ="MOD"=. Its tooltip and action should still belong to the body, not the adjacent gap. Disable pointer mode: the indicator should remain visible but have only native tab-click behavior.

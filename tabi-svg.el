@@ -15,7 +15,7 @@
   :type '(choice (const :tag "Match icon size" nil) natnum) :group 'tabi-svg)
 
 (defcustom tabi-svg-height nil
-  "SVG slot height in pixels, or nil for `(max 20 tabi-svg-size)'."
+  "SVG slot height in pixels, or nil for `(max 22 tabi-svg-size)'."
   :type '(choice (const :tag "Auto" nil) natnum) :group 'tabi-svg)
 
 (defcustom tabi-svg-align 'center
@@ -66,7 +66,8 @@
   (interactive)
   (setq tabi-svg-align
         (pcase tabi-svg-align ('center 'bottom) ('bottom 'top) (_ 'center)))
-  (force-mode-line-update t))
+  (force-mode-line-update t)
+  (message "Tabi SVG align: %s" tabi-svg-align))
 
 (defun tabi-svg--attr (spec attr frame)
   (cond ((null spec) nil)
@@ -103,14 +104,16 @@
          (above (min (max 1.0 (+ (/ h 2.0) 5.0)) (max 1.0 (1- h))))
          (ascent (round (* 100.0 above) h)))
     (if art
-        (let ((y (tabi-svg--align-y align (- h s))))
+        (let ((y (tabi-svg--align-y align (max 0.0 (- h s)))))
           (svg-embed canvas art "image/svg+xml" t
                      :x (/ (- w s) 2.0) :y y
                      :width s :height s :preserveAspectRatio "xMidYMid meet"
                      :opacity opacity))
-      (let* ((asc (* 0.80 s))
-             (desc (* 0.20 s))
-             (room (- h asc desc))
+      ;; Actual icon glyph ink spans ~0.68 em above baseline and ~0.14 em below,
+      ;; preserving full top/center/bottom travel inside h without clipping.
+      (let* ((asc (* 0.68 s))
+             (desc (* 0.14 s))
+             (room (max 0.0 (- h asc desc)))
              (baseline (+ asc (tabi-svg--align-y align room))))
         (svg-text canvas text
                   :font-family (tabi-svg--xml-attr family) :font-size s
@@ -123,7 +126,7 @@
   (let* ((frame (plist-get ctx :frame))
          (size tabi-svg-size)
          (w (or tabi-svg-width size))
-         (h (or tabi-svg-height (max 20 size))))
+         (h (or tabi-svg-height (max 22 size))))
     (when (and (tabi-svg--usable-p frame)
                (natnump size) (> size 0)
                (natnump w) (> w 0)

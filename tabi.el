@@ -199,7 +199,7 @@ These overrides affect display only, never the stored tab name."
   (let* ((frame (plist-get ctx :frame))
          (active (plist-get ctx :active))
          (face (if active 'tabi-label-active 'tabi-label-inactive))
-         (text (tabi--faced-copy (plist-get ctx :label) face))
+         (text (tabi--faced-copy (concat (plist-get ctx :label) "  ") face))
          (len (length text))
          (fallback (face-foreground 'default frame))
          (fade (and (not active) (numberp tabi-label-dim)
