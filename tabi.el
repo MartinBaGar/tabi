@@ -394,6 +394,8 @@ workspace membership query; it never visits a file or selects a tab."
                            (face-foreground source frame t))
                       (face-foreground 'tab-bar-tab frame 'default)))
            (line (if color (list :color color :position t) t)))
+      ;; (line (or color t)))
+      ;; (line (list :color (or color 'foreground-color) :position 2)))
       (add-face-text-property 0 (length text) (list :underline line) nil text)
       text)))
 
