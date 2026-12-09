@@ -11,12 +11,12 @@
   :type 'natnum :group 'tabi-svg)
 
 (defcustom tabi-svg-width nil
-  "SVG slot width in pixels, or nil to match `tabi-svg-size' (no side padding)."
+  "SVG slot width in pixels, or nil to match `tabi-svg-size'."
   :type '(choice (const :tag "Match icon size" nil) natnum) :group 'tabi-svg)
 
 (defcustom tabi-svg-height nil
-  "SVG slot height in pixels, or nil for `tabi-svg-size' + 6 px alignment room."
-  :type '(choice (const :tag "Auto (icon size + 6 px)" nil) natnum) :group 'tabi-svg)
+  "SVG slot height in pixels, or nil for `(max 20 tabi-svg-size)'."
+  :type '(choice (const :tag "Auto" nil) natnum) :group 'tabi-svg)
 
 (defcustom tabi-svg-align 'center
   "Vertical alignment of the icon inside the SVG slot."
@@ -97,18 +97,20 @@
 (defun tabi-svg--draw (size w h align art text family color weight slant opacity)
   (let* ((canvas (svg-create w h))
          (s (float size))
-         ;; Pin below-baseline descent to ~0.20*size (capped at 25% of h) so
-         ;; changing `h` only adds headroom and never pushes the baseline down.
-         (desc (min (* 0.20 s) (* 0.25 h)))
-         (ascent (round (* 100.0 (- h desc)) h)))
+         ;; Center the h-pixel slot around the label font's visual midpoint
+         ;; (~5 px above baseline) so larger icons expand evenly up and down
+         ;; instead of pushing the top frame edge away from the separator.
+         (above (min (max 1.0 (+ (/ h 2.0) 5.0)) (max 1.0 (1- h))))
+         (ascent (round (* 100.0 above) h)))
     (if art
-        (let ((y (tabi-svg--align-y align (max 0.0 (- h s)))))
+        (let ((y (tabi-svg--align-y align (- h s))))
           (svg-embed canvas art "image/svg+xml" t
                      :x (/ (- w s) 2.0) :y y
                      :width s :height s :preserveAspectRatio "xMidYMid meet"
                      :opacity opacity))
       (let* ((asc (* 0.80 s))
-             (room (max 0.0 (- h asc desc)))
+             (desc (* 0.20 s))
+             (room (- h asc desc))
              (baseline (+ asc (tabi-svg--align-y align room))))
         (svg-text canvas text
                   :font-family (tabi-svg--xml-attr family) :font-size s
@@ -121,7 +123,7 @@
   (let* ((frame (plist-get ctx :frame))
          (size tabi-svg-size)
          (w (or tabi-svg-width size))
-         (h (or tabi-svg-height (+ size 6))))
+         (h (or tabi-svg-height (max 20 size))))
     (when (and (tabi-svg--usable-p frame)
                (natnump size) (> size 0)
                (natnump w) (> w 0)
