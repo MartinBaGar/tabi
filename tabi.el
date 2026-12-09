@@ -393,11 +393,48 @@ workspace membership query; it never visits a file or selects a tab."
                       (and source (symbolp source) (facep source)
                            (face-foreground source frame t))
                       (face-foreground 'tab-bar-tab frame 'default)))
-           (line (if color (list :color color :position t) t)))
-      ;; (line (or color t)))
-      ;; (line (list :color (or color 'foreground-color) :position 2)))
+           (padded (and (display-graphic-p frame)
+                        (natnump tabi-underline-padding)
+                        (> tabi-underline-padding 0)))
+           (line (if padded
+                     (list :color (or color 'foreground-color) :position t)
+                   (or color t))))
       (add-face-text-property 0 (length text) (list :underline line) nil text)
       text)))
+
+(defcustom tabi-underline-padding 3
+  "Vertical padding in pixels separating tab segments from the active underline.
+Applies a background-colored top/bottom box `(0 . N)' to `tab-bar' on
+graphical frames so `:position t' underlines sit cleanly below the icon,
+badge, and label without PGTK clipping.  Nil or zero leaves faces untouched."
+  :type '(choice (const :tag "Leave native faces untouched" nil) natnum)
+  :set (lambda (sym val)
+         (set-default sym val)
+         (when (fboundp 'tabi--refresh-padding)
+           (tabi--refresh-padding)))
+  :group 'tabi)
+
+(defun tabi--sync-padding (frame)
+  "Apply or clear vertical `tab-bar' padding on FRAME."
+  (when (frame-live-p frame)
+    (let ((pad (and (bound-and-true-p tabi-mode)
+                    (display-graphic-p frame)
+                    (natnump tabi-underline-padding)
+                    (> tabi-underline-padding 0)
+                    tabi-underline-padding)))
+      (if pad
+          (when-let* ((bg (face-background 'tab-bar frame 'default)))
+            (set-face-attribute 'tab-bar frame :box
+                                (list :line-width (cons 1 pad) :color bg))
+            (set-frame-parameter frame 'tabi--padded t))
+        (when (frame-parameter frame 'tabi--padded)
+          (set-face-attribute 'tab-bar frame :box 'unspecified)
+          (set-frame-parameter frame 'tabi--padded nil))))))
+
+(defun tabi--refresh-padding (&rest _)
+  "Sync `tab-bar' padding across all live frames and redraw."
+  (mapc #'tabi--sync-padding (frame-list))
+  (force-mode-line-update t))
 
 (defun tabi--format-around (next tab index)
   "Let NEXT format a display-only copy of TAB at INDEX."
@@ -414,12 +451,19 @@ workspace membership query; it never visits a file or selects a tab."
   "Decorate native tab captions without enabling or disabling the tab bar."
   :global t :group 'tabi
   (if tabi-mode
-      (add-function :around (default-value 'tab-bar-tab-name-format-function)
-                    #'tabi--format-around)
+      (progn
+        (add-function :around (default-value 'tab-bar-tab-name-format-function)
+                      #'tabi--format-around)
+        (add-hook 'after-make-frame-functions #'tabi--sync-padding)
+        (add-hook 'enable-theme-functions #'tabi--refresh-padding)
+        (add-hook 'disable-theme-functions #'tabi--refresh-padding))
     (remove-function (default-value 'tab-bar-tab-name-format-function)
                      #'tabi--format-around)
+    (remove-hook 'after-make-frame-functions #'tabi--sync-padding)
+    (remove-hook 'enable-theme-functions #'tabi--refresh-padding)
+    (remove-hook 'disable-theme-functions #'tabi--refresh-padding)
     (clrhash tabi--warned))
-  (force-mode-line-update t))
+  (tabi--refresh-padding))
 
 (declare-function project-current "project" (&optional maybe-prompt directory))
 (declare-function project-name "project" (project))
