@@ -6,18 +6,17 @@
 
 (defgroup tabi-svg nil "SVG location icons in native Tabi captions." :group 'tabi)
 
-(defcustom tabi-svg-width 20
-  "SVG slot width in pixels; 0 disables SVG rendering."
+(defcustom tabi-svg-size 14
+  "Icon glyph or artwork size in pixels; 0 disables SVG rendering."
   :type 'natnum :group 'tabi-svg)
 
-(defcustom tabi-svg-height 20
-  "SVG slot height in pixels; 0 disables SVG rendering."
-  :type 'natnum :group 'tabi-svg)
+(defcustom tabi-svg-width nil
+  "SVG slot width in pixels, or nil to match `tabi-svg-size' (no side padding)."
+  :type '(choice (const :tag "Match icon size" nil) natnum) :group 'tabi-svg)
 
-(defcustom tabi-svg-icon-size 13
-  "Glyph/artwork size in pixels, or nil to fit `tabi-svg-height'.
-Values smaller than `tabi-svg-height' create vertical room for `tabi-svg-align'."
-  :type '(choice (const :tag "Fit slot" nil) natnum) :group 'tabi-svg)
+(defcustom tabi-svg-height nil
+  "SVG slot height in pixels, or nil for `tabi-svg-size' + 6 px alignment room."
+  :type '(choice (const :tag "Auto (icon size + 6 px)" nil) natnum) :group 'tabi-svg)
 
 (defcustom tabi-svg-align 'center
   "Vertical alignment of the icon inside the SVG slot."
@@ -95,37 +94,38 @@ Values smaller than `tabi-svg-height' create vertical room for `tabi-svg-align'.
 (defun tabi-svg--align-y (align room)
   (pcase align ('top 0.0) ('bottom (float room)) (_ (/ room 2.0))))
 
-(defun tabi-svg--draw (w h icon-size align art text family color scale weight slant opacity)
+(defun tabi-svg--draw (size w h align art text family color weight slant opacity)
   (let* ((canvas (svg-create w h))
-         (target (float (or icon-size (max 1 (min w (- h 2))))))
-         ;; 80% ascent matches standard glyph proportions so the icon baseline
-         ;; aligns with the label baseline while leaving 20% for descenders.
-         (ascent 80))
+         (s (float size))
+         ;; Pin below-baseline descent to ~0.20*size (capped at 25% of h) so
+         ;; changing `h` only adds headroom and never pushes the baseline down.
+         (desc (min (* 0.20 s) (* 0.25 h)))
+         (ascent (round (* 100.0 (- h desc)) h)))
     (if art
-        (let* ((box (max 1.0 (min target w h)))
-               (y (tabi-svg--align-y align (- h box))))
+        (let ((y (tabi-svg--align-y align (max 0.0 (- h s)))))
           (svg-embed canvas art "image/svg+xml" t
-                     :x (/ (- w box) 2.0) :y y
-                     :width box :height box :preserveAspectRatio "xMidYMid meet"
+                     :x (/ (- w s) 2.0) :y y
+                     :width s :height s :preserveAspectRatio "xMidYMid meet"
                      :opacity opacity))
-      (let* ((size (max 1.0 (min (* target scale) h
-                                 (/ (float w) (max 1 (length text))))))
-             (asc (* 0.80 size))
-             (desc (* 0.20 size))
+      (let* ((asc (* 0.80 s))
              (room (max 0.0 (- h asc desc)))
              (baseline (+ asc (tabi-svg--align-y align room))))
         (svg-text canvas text
-                  :font-family (tabi-svg--xml-attr family) :font-size size
+                  :font-family (tabi-svg--xml-attr family) :font-size s
                   :font-weight weight :font-style slant
                   :x (/ w 2.0) :y baseline
                   :text-anchor "middle" :fill-color color)))
     (svg-image canvas :ascent ascent :scale 1.0)))
 
 (defun tabi-svg--render (text ctx)
-  (let ((frame (plist-get ctx :frame))
-        (w tabi-svg-width)
-        (h tabi-svg-height))
-    (when (and (tabi-svg--usable-p frame) (natnump w) (> w 0) (natnump h) (> h 0))
+  (let* ((frame (plist-get ctx :frame))
+         (size tabi-svg-size)
+         (w (or tabi-svg-width size))
+         (h (or tabi-svg-height (+ size 6))))
+    (when (and (tabi-svg--usable-p frame)
+               (natnump size) (> size 0)
+               (natnump w) (> w 0)
+               (natnump h) (> h 0))
       (let* ((active (plist-get ctx :active))
              (face (if active 'tab-bar-tab 'tab-bar-tab-inactive))
              (loc (if (plist-get ctx :host) 'remote 'home))
@@ -141,8 +141,6 @@ Values smaller than `tabi-svg-height' create vertical room for `tabi-svg-align'.
                       (or (tabi-svg--hex (tabi-svg--attr spec :foreground frame) frame)
                           (tabi-svg--hex (face-foreground face frame 'default) frame)
                           "#808080")))
-             (height (and (not art) (tabi-svg--attr spec :height frame)))
-             (scale (if (and (floatp height) (> height 0)) height 1.0))
              (weight (if (memq (tabi-svg--attr spec :weight frame)
                                '(bold semi-bold ultra-bold extra-bold))
                          "bold" "normal"))
@@ -151,11 +149,11 @@ Values smaller than `tabi-svg-height' create vertical room for `tabi-svg-align'.
              (opacity (if (and art (not active) (numberp tabi-icon-dim))
                           (- 1.0 (max 0.0 (min 1.0 tabi-icon-dim)))
                         1.0))
-             (key (list loc w h tabi-svg-icon-size tabi-svg-align
-                        plain family color scale weight slant opacity))
+             (key (list loc size w h tabi-svg-align
+                        plain family color weight slant opacity))
              (img (or (gethash key tabi-svg--cache)
-                      (let ((new (tabi-svg--draw w h tabi-svg-icon-size tabi-svg-align
-                                                 art plain family color scale
+                      (let ((new (tabi-svg--draw size w h tabi-svg-align
+                                                 art plain family color
                                                  weight slant opacity)))
                         (when (>= (hash-table-count tabi-svg--cache) 96)
                           (clrhash tabi-svg--cache))
