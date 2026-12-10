@@ -22,6 +22,25 @@
   "Vertical alignment of the icon inside the SVG slot."
   :type '(choice (const top) (const center) (const bottom)) :group 'tabi-svg)
 
+(defcustom tabi-svg-weight nil
+  "Override SVG glyph weight, or nil to inherit from the icon face.
+Accepts a preset symbol (`thin', `extra-light', `light', `semi-light',
+`normal', `medium', `semi-bold', `bold', `extra-bold', `black') or a
+numeric weight from 100 to 900 (400 is normal)."
+  :type '(choice (const :tag "Inherit from face" nil)
+                 (const :tag "Thin (100)" thin)
+                 (const :tag "Extra-light (200)" extra-light)
+                 (const :tag "Light (300)" light)
+                 (const :tag "Semi-light (350)" semi-light)
+                 (const :tag "Normal (400)" normal)
+                 (const :tag "Medium (500)" medium)
+                 (const :tag "Semi-bold (600)" semi-bold)
+                 (const :tag "Bold (700)" bold)
+                 (const :tag "Extra-bold (800)" extra-bold)
+                 (const :tag "Black (900)" black)
+                 (integer :tag "Numeric weight (100-900)"))
+  :group 'tabi-svg)
+
 (defcustom tabi-svg-family nil
   "Override SVG font family, or nil to inherit from the icon or tab face."
   :type '(choice (const nil) string) :group 'tabi-svg)
@@ -81,6 +100,23 @@
         ((consp spec)
          (cl-some (lambda (f) (tabi-svg--attr f attr frame)) spec))))
 
+(defun tabi-svg--weight-number (weight)
+  "Convert preset symbol or numeric WEIGHT to an integer in 100..900."
+  (let ((n (pcase weight
+             ((pred numberp) (round weight))
+             ((or 'ultra-thin 'thin) 100)
+             ((or 'ultra-light 'extra-light) 200)
+             ('light 300)
+             ((or 'semi-light 'book) 350)
+             ((or 'normal 'regular 'nil 'unspecified) 400)
+             ('medium 500)
+             ((or 'semi-bold 'demibold) 600)
+             ('bold 700)
+             ((or 'ultra-bold 'extra-bold) 800)
+             ((or 'black 'heavy 'ultra-heavy) 900)
+             (_ 400))))
+    (max 100 (min 900 n))))
+
 (defun tabi-svg--hex (name frame)
   (when-let* ((rgb (and (stringp name)
                         (not (member name '("unspecified-fg" "unspecified-bg")))
@@ -95,12 +131,9 @@
 (defun tabi-svg--align-y (align room)
   (pcase align ('top 0.0) ('bottom (float room)) (_ (/ room 2.0))))
 
-(defun tabi-svg--draw (size w h align art text family color weight slant opacity)
+(defun tabi-svg--draw (size w h align art text family color bg weight slant opacity)
   (let* ((canvas (svg-create w h))
          (s (float size))
-         ;; Center the h-pixel slot around the label font's visual midpoint
-         ;; (~5 px above baseline) so larger icons expand evenly up and down
-         ;; instead of pushing the top frame edge away from the separator.
          (above (min (max 1.0 (+ (/ h 2.0) 5.0)) (max 1.0 (1- h))))
          (ascent (round (* 100.0 above) h)))
     (if art
@@ -109,15 +142,25 @@
                      :x (/ (- w s) 2.0) :y y
                      :width s :height s :preserveAspectRatio "xMidYMid meet"
                      :opacity opacity))
-      ;; Actual icon glyph ink spans ~0.68 em above baseline and ~0.14 em below,
-      ;; preserving full top/center/bottom travel inside h without clipping.
       (let* ((asc (* 0.68 s))
              (desc (* 0.14 s))
              (room (max 0.0 (- h asc desc)))
-             (baseline (+ asc (tabi-svg--align-y align room))))
+             (baseline (+ asc (tabi-svg--align-y align room)))
+             (stroke-color "none")
+             (stroke-width 0.0))
+        (cond
+         ((> weight 400)
+          (setq stroke-color color
+                stroke-width (* 0.09 s (/ (- weight 400.0) 300.0))))
+         ((and (< weight 400) bg)
+          (setq stroke-color bg
+                stroke-width (* 0.045 s (/ (- 400.0 weight) 300.0)))))
         (svg-text canvas text
                   :font-family (tabi-svg--xml-attr family) :font-size s
-                  :font-weight weight :font-style slant
+                  :font-weight (number-to-string weight) :font-style slant
+                  :stroke-color stroke-color
+                  :stroke-width stroke-width
+                  :stroke-linejoin "round"
                   :x (/ w 2.0) :y baseline
                   :text-anchor "middle" :fill-color color)))
     (svg-image canvas :ascent ascent :scale 1.0)))
@@ -146,19 +189,22 @@
                       (or (tabi-svg--hex (tabi-svg--attr spec :foreground frame) frame)
                           (tabi-svg--hex (face-foreground face frame 'default) frame)
                           "#808080")))
-             (weight (if (memq (tabi-svg--attr spec :weight frame)
-                               '(bold semi-bold ultra-bold extra-bold))
-                         "bold" "normal"))
+             (weight (if art 400
+                       (tabi-svg--weight-number
+                        (or tabi-svg-weight
+                            (tabi-svg--attr spec :weight frame)))))
+             (bg (when (and (not art) (< weight 400))
+                   (tabi-svg--hex (face-background face frame 'default) frame)))
              (slant (if (memq (tabi-svg--attr spec :slant frame) '(italic oblique))
                         "italic" "normal"))
              (opacity (if (and art (not active) (numberp tabi-icon-dim))
                           (- 1.0 (max 0.0 (min 1.0 tabi-icon-dim)))
                         1.0))
              (key (list loc size w h tabi-svg-align
-                        plain family color weight slant opacity))
+                        plain family color bg weight slant opacity))
              (img (or (gethash key tabi-svg--cache)
                       (let ((new (tabi-svg--draw size w h tabi-svg-align
-                                                 art plain family color
+                                                 art plain family color bg
                                                  weight slant opacity)))
                         (when (>= (hash-table-count tabi-svg--cache) 96)
                           (clrhash tabi-svg--cache))
